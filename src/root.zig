@@ -1,5 +1,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
 
 fn as_f32(x: anytype) f32 {
     return @floatFromInt(x);
@@ -29,6 +30,118 @@ fn as_f32(x: anytype) f32 {
 //     }
 // };
 
+pub const Fields = struct {
+    fields: std.ArrayList(Field),
+    unprocessed: std.ArrayList(u32),
+
+    pub fn init(alloc: Allocator, field: Field) !Fields {
+        var fields = try std.ArrayList(Field).initCapacity(alloc, 1);
+        fields.appendAssumeCapacity(field);
+        var unprocessed = try std.ArrayList(u32).initCapacity(alloc, 1);
+        unprocessed.appendAssumeCapacity(0);
+        return .{ .fields = fields, .unprocessed = unprocessed };
+    }
+
+    pub fn resolve_turn(self: *Fields, alloc: Allocator, i: u32, moves: [2]Move) !void {
+        const field = self.fields.items[i];
+        if (field.pokes[1].spe == field.pokes[0].spe) return error.SpeedTie;
+        const goes_first: u1 = if (field.pokes[0].spe > field.pokes[1].spe) 0 else 1;
+        var first_buf: [3]Field = undefined;
+        const first_outcomes: []const Field = try field.possible_outcomes(goes_first, moves[goes_first], &first_buf);
+        for (first_outcomes) |outcome| {
+            if (outcome.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
+                try self.fields.append(alloc, outcome);
+            } else {
+                var second_buf: [3]Field = undefined;
+                const second_outcomes = try outcome.possible_outcomes(1 - goes_first, moves[1 - goes_first], &second_buf);
+                for (second_outcomes, self.fields.items.len..) |result, j| {
+                    try self.fields.append(alloc, result);
+                    if (result.winner()) |_| {} else {
+                        try self.unprocessed.append(alloc, @intCast(j));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn p_win(self: Fields, winner: u1) f64 {
+        var p: f64 = 0.0;
+        for (self.fields.items) |field| {
+            if (field.winner()) |w| {
+                if (w == winner) {
+                    p += field.p;
+                }
+            }
+        }
+        return p;
+    }
+
+    pub fn deinit(self: *Fields, alloc: Allocator) void {
+        self.fields.deinit(alloc);
+        self.unprocessed.deinit(alloc);
+    }
+};
+
+pub const Move = struct {
+    power: u16,
+};
+
+pub const Field = struct {
+    p: f64,
+    pokes: [2]Pokemon,
+
+    fn apply_outcome(self: Field, target: u1, new: Pokemon, p: f64) Field {
+        var result = self;
+        result.pokes[target] = new;
+        result.p *= p;
+        return result;
+    }
+
+    pub fn possible_outcomes(self: Field, move_user: u1, move: Move, buf: []Field) ![]const Field {
+        var outcomes: std.ArrayList(Field) = .initBuffer(buf);
+        const move_target = 1 - move_user;
+        const user = self.pokes[move_user];
+        const target = self.pokes[move_target];
+        var no_crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = false }, .{ .stab = false, .type = 0 });
+        const no_crit_p_dead = no_crit.p_dead();
+        if (no_crit_p_dead == 1.0) {
+            outcomes.appendAssumeCapacity(self.apply_outcome(move_target, no_crit, 1.0));
+        } else if (no_crit_p_dead > 0.0) {
+            var dead = no_crit;
+            dead.max_remaining_hp = 0;
+            assert(dead.p_dead() == 1.0);
+            // crit is guaranteed to kill
+            const p_dead: f64 = (1.0 + 23.0 * no_crit_p_dead) / 24.0;
+            outcomes.appendAssumeCapacity(self.apply_outcome(move_target, dead, p_dead));
+            outcomes.appendAssumeCapacity(self.apply_outcome(move_target, no_crit, 1 - p_dead));
+        } else {
+            outcomes.appendAssumeCapacity(self.apply_outcome(move_target, no_crit, 23.0 / 24.0));
+            var crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
+            const crit_p_dead = crit.p_dead();
+            if (crit_p_dead == 0.0 or crit_p_dead == 1.0) {
+                outcomes.appendAssumeCapacity(self.apply_outcome(move_target, crit, 1.0 / 24.0));
+            } else {
+                var dead = crit;
+                dead.max_remaining_hp = 0;
+                assert(dead.p_dead() == 1.0);
+                outcomes.appendAssumeCapacity(self.apply_outcome(move_target, dead, crit_p_dead / 24.0));
+                outcomes.appendAssumeCapacity(self.apply_outcome(move_target, crit, (1.0 - crit_p_dead) / 24.0));
+            }
+        }
+        return outcomes.items;
+    }
+
+    pub fn winner(self: Field) ?u1 {
+        if (self.pokes[1].max_remaining_hp == 0) {
+            return 0;
+        } else if (self.pokes[0].max_remaining_hp == 0) {
+            return 1;
+        } else {
+            return null;
+        }
+    }
+};
+
 pub const Pokemon = struct {
     max_remaining_hp: u16,
     min_remaining_hp: u16,
@@ -36,30 +149,47 @@ pub const Pokemon = struct {
     def: u16,
     spe: u16,
     level: u8,
+    denominator: u32 = 1,
     attack_history: AttackHistory,
 
     pub fn init(hp: u16, atk: u16, def: u16, spe: u16, level: u8) Pokemon {
         return .{ .max_remaining_hp = hp, .min_remaining_hp = hp, .atk = atk, .def = def, .spe = spe, .level = level, .attack_history = AttackHistory.empty() };
     }
 
-    pub fn receive_attack(self: *Pokemon, level: u8, a: u16, power: u16, base_ctx: BaseDamageContext, attack_ctx: AttackContext) !bool {
+    pub fn receive_attack(self: Pokemon, level: u8, a: u16, power: u16, base_ctx: BaseDamageContext, attack_ctx: AttackContext) !Pokemon {
         const base = base_damage(as_f32(level), as_f32(power), as_f32(a), as_f32(self.def)).apply(base_ctx);
-        self.max_remaining_hp -|= base.min_damage(attack_ctx).as(u16);
-        self.min_remaining_hp -|= base.max_damage(attack_ctx).as(u16);
-        if (self.max_remaining_hp == 0) return true;
-        try self.attack_history.add(base.as_attack(attack_ctx));
-        return self.min_remaining_hp == 0;
+        const new_max_remaining_hp = self.max_remaining_hp -| base.min_damage(attack_ctx).as(u16);
+        // if (self.min_remaining_hp == 0 and new_max_remaining_hp > 0)
+        //     // pokemon already received potentially lethal damage,
+        //     // and more data must be stored to track that.
+        //     return error.InvalidProbability;
+
+        // if pokemon is guaranteed to die,
+        // the attack does not need to be stored
+        var new = self;
+        if (new_max_remaining_hp == 0) {
+            new.max_remaining_hp = 0;
+            new.min_remaining_hp = 0;
+            return new;
+        }
+
+        try new.attack_history.add(base.as_attack(attack_ctx));
+        new.denominator *= 16;
+        new.max_remaining_hp = new_max_remaining_hp;
+        new.min_remaining_hp -|= base.max_damage(attack_ctx).as(u16);
+        return new;
     }
 
-    pub fn p_dead(self: Pokemon) f64 {
+    // can't be called twice on the same Pokemon, otherwise the assertion will trip.
+    pub fn p_dead(self: *Pokemon) f64 {
         if (self.min_remaining_hp > 0) return 0;
         if (self.max_remaining_hp == 0) return 1;
         // P(dead) between 0 and 1, must be computed
         var distribution: [128]u32 = @splat(0);
         distribution[self.max_remaining_hp - 1] = 1;
-        var dead: u64 = 0;
+        var total_dead: u64 = 0;
         for (self.attack_history.attacks()) |attack| {
-            dead *= 16;
+            total_dead *= 16;
             const distributed = attack.distribute().as(u16);
             const min_damage = distributed[0];
             var n_min_damage: u4 = 0;
@@ -77,14 +207,21 @@ pub const Pokemon = struct {
                 for (distributed[n_min_damage..]) |damage| {
                     const extra_damage = damage - min_damage;
                     if (extra_damage > extra_hp) {
-                        dead += p;
+                        total_dead += p;
                     } else {
                         distribution[extra_hp - extra_damage] += p;
                     }
                 }
             }
         }
-        return @as(f64, @floatFromInt(dead)) / @as(f64, @floatFromInt(@as(u64, 1) << @truncate(4 * self.attack_history.len)));
+        const total_denominator: u64 = @as(u64, 1) << @intCast(4 * self.attack_history.len);
+        const next_denominator: u32 = @intCast(total_denominator - total_dead);
+        const previously_dead = total_denominator - self.denominator;
+        const newly_dead = total_dead - previously_dead;
+        assert(newly_dead != 0); // if this trips, you called the function twice on the same Pokemon.
+        const result: f64 = @as(f64, @floatFromInt(newly_dead)) / @as(f64, @floatFromInt(self.denominator));
+        self.denominator = next_denominator;
+        return result;
     }
 };
 
@@ -107,8 +244,7 @@ pub const AttackHistory = struct {
     }
 
     pub fn empty() AttackHistory {
-        const a: Attack = .{ .base = 0, .ctx = .{ .stab = false, .type = 0 } };
-        return .{ .len = 0, .data = .{a} ** 7 };
+        return .{ .len = 0, .data = undefined };
     }
 };
 
@@ -228,7 +364,7 @@ pub fn base_damage(level: f32, power: f32, a: f32, d: f32) PokeInt {
 }
 
 pub fn full_attack(level: f32, power: f32, a: f32, d: f32, base_ctx: BaseDamageContext, atk_ctx: AttackContext) PokeInt16 {
-    return base_damage(level, power, a, d, base_ctx).apply(base_ctx).distribute().apply(atk_ctx);
+    return base_damage(level, power, a, d).apply(base_ctx).distribute().apply(atk_ctx);
 }
 
 fn test_attack(
@@ -264,6 +400,11 @@ test "abomasnow default pikalytics" {
     try test_attack(correct, full_attack(50, 110, 158, 105, .{ .spread = true }, .{ .stab = true, .type = 0 }));
 }
 
+test "bulbasaur charmander lvl 5 crit" {
+    const correct: [16]f32 = .{ 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7 };
+    try test_attack(correct, full_attack(5, 40, 11, 10, .{ .crit = true }, .{ .stab = false, .type = 0 }));
+}
+
 test "attack printing" {
     const whatever = struct {
         fn test_drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
@@ -288,4 +429,29 @@ test "attack printing" {
 
 test "AttackHistory size" {
     comptime assert(@sizeOf(AttackHistory) == 16);
+}
+
+test "lvl 5 Bulbasaur Charmander Nocrit" {
+    var bulbasaur = Pokemon.init(21, 11, 11, 11, 5);
+    var charmander = Pokemon.init(20, 11, 10, 13, 5);
+
+    var bulbasaur_wins: f64 = 0.0;
+    var charmander_wins: f64 = 0.0;
+    var p_remaining: f64 = 1.0;
+    while (true) {
+        bulbasaur = try bulbasaur.receive_attack(charmander.level, charmander.atk, 40, .{}, .{ .stab = false, .type = 0 });
+        if (bulbasaur.min_remaining_hp == 0) {
+            charmander_wins += p_remaining * bulbasaur.p_dead();
+            p_remaining = 1.0 - (bulbasaur_wins + charmander_wins);
+        }
+        if (bulbasaur.max_remaining_hp == 0) break;
+        charmander = try charmander.receive_attack(bulbasaur.level, bulbasaur.atk, 40, .{}, .{ .stab = false, .type = 0 });
+        if (charmander.min_remaining_hp == 0) {
+            bulbasaur_wins += p_remaining * charmander.p_dead();
+            p_remaining = 1.0 - (bulbasaur_wins + charmander_wins);
+        }
+        if (charmander.max_remaining_hp == 0) break;
+    }
+    try std.testing.expect(p_remaining < 1.0 / @as(f64, @floatFromInt(1 << 4 * 6))); // should be exactly 0, but it's fine if it's not
+    try std.testing.expect(0.275799 < charmander_wins and charmander_wins < 0.2758); // calculated externally, this is (1 - 1/16^4)(1 - (15/16)^5)
 }
