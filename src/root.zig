@@ -106,18 +106,26 @@ pub const Field = struct {
         const no_crit_p_dead = no_crit.p_dead();
         if (no_crit_p_dead == 1.0) {
             outcomes.appendAssumeCapacity(self.apply_outcome(move_target, no_crit, 1.0));
-        } else if (no_crit_p_dead > 0.0) {
+            return outcomes.items;
+        }
+        var crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
+        const crit_p_dead = crit.p_dead();
+        if (no_crit_p_dead > 0.0) {
+            assert(crit_p_dead > 0.0); // SURELY this must be true
             var dead = no_crit;
             dead.max_remaining_hp = 0;
             assert(dead.p_dead() == 1.0);
-            // crit is guaranteed to kill
-            const p_dead: f64 = (1.0 + 23.0 * no_crit_p_dead) / 24.0;
+            // crit is NOT guaranteed to kill!! DUH
+            const p_dead: f64 = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;
             outcomes.appendAssumeCapacity(self.apply_outcome(move_target, dead, p_dead));
-            outcomes.appendAssumeCapacity(self.apply_outcome(move_target, no_crit, 1 - p_dead));
+
+            if (crit_p_dead < 1.0) {
+                outcomes.appendAssumeCapacity(self.apply_outcome(move_target, crit, (1.0 - crit_p_dead) / 24.0));
+            }
+            outcomes.appendAssumeCapacity(self.apply_outcome(move_target, no_crit, 1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0));
         } else {
             outcomes.appendAssumeCapacity(self.apply_outcome(move_target, no_crit, 23.0 / 24.0));
-            var crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
-            const crit_p_dead = crit.p_dead();
+
             if (crit_p_dead == 0.0 or crit_p_dead == 1.0) {
                 outcomes.appendAssumeCapacity(self.apply_outcome(move_target, crit, 1.0 / 24.0));
             } else {

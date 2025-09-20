@@ -31,28 +31,22 @@ pub fn main() !void {
         try fields.resolve_turn(alloc, i, .{ tackle, scratch });
     }
 
-    // var min_p: f64 = 1.0;
-    var n: usize = 0;
-    outer: for (fields.fields.items) |field| {
-        if (field.pokes[0].attack_history.data[0].base != 5 or field.pokes[1].attack_history.data[0].base != 5)
-            continue;
-        for (1..3) |j| {
-            if (field.pokes[0].attack_history.data[j].base != 7 or field.pokes[1].attack_history.data[j].base != 7)
-                continue :outer;
-        }
-        n += 1;
-        std.debug.print("{d}x  {d}\n{any}\n{any}\n", .{ n, field.p, field.pokes[0].attack_history.attacks(), field.pokes[1].attack_history.attacks() });
-    }
-    // var n_min_p: u32 = 0;
-    // for (fields.fields.items) |field| {
-    //     if (field.p < min_p * 1.0625) {
-    //         n_min_p += 1;
-    //     }
-    // }
+    var max_p: f64 = 0.0;
+    var max_idx: usize = 0;
 
-    // std.debug.print("{d}x  ", .{ n, min_field.p, min_field.pokes[0].attack_history.attacks(), min_field.pokes[1].attack_history.attacks() });
+    for (fields.fields.items, 0..) |field, i| {
+        if (field.p > max_p) {
+            if (field.winner()) |_| {
+                max_p = field.p;
+                max_idx = i;
+            }
+        }
+    }
+    const max_winning_field = fields.fields.items[max_idx];
+
+    std.debug.print("{d}:  {d}\n{any}\n{any}\n{any}\n", .{ max_idx, max_winning_field.p, max_winning_field.pokes, max_winning_field.pokes[0].attack_history.attacks(), max_winning_field.pokes[1].attack_history.attacks() });
 
     const bulbasaur_wins = fields.p_win(0);
     const charmander_wins = fields.p_win(1);
-    std.debug.print("Bulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
+    std.debug.print("{d}\tBulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ fields.fields.items.len, bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
 }
