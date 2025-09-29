@@ -96,11 +96,7 @@ pub const Fields = struct {
             }
 
             for (field.pokes) |p| {
-                try writer.print("{}-{}\t[", .{ p.min_remaining_hp, p.max_remaining_hp });
-                try writer.splatByteAll(':', p.min_remaining_hp);
-                try writer.splatByteAll('.', p.max_remaining_hp - p.min_remaining_hp);
-                try writer.splatByteAll(' ', p.max_hp - p.max_remaining_hp);
-                try writer.writeAll("]\n");
+                try writer.print("{}-{} / {}\t{f}\n", .{ p.min_remaining_hp, p.max_remaining_hp, p.max_hp, p.healthbar() });
             }
             try writer.print("{d}:\t{d}\n", .{ f.i, field.p });
         }
@@ -293,6 +289,29 @@ pub const Pokemon = struct {
         new.max_remaining_hp = 0;
         assert(new.p_dead() == 1.0);
         return new;
+    }
+
+    const Healthbar = struct {
+        always: u8,
+        sometimes: u8,
+
+        pub fn format(f: Healthbar, writer: *std.Io.Writer) !void {
+            const blank = 48 - f.always - f.sometimes;
+            try writer.writeByte('[');
+            try writer.splatByteAll(':', f.always);
+            try writer.splatByteAll('.', f.sometimes);
+            try writer.splatByteAll(' ', blank);
+            try writer.writeByte(']');
+        }
+    };
+
+    pub fn healthbar(self: Pokemon) Healthbar {
+        const full_bar = PokeInt.init(48);
+        const min_ratio = as_f32(self.min_remaining_hp) / as_f32(self.max_hp);
+        const max_ratio = as_f32(self.max_remaining_hp) / as_f32(self.max_hp);
+        const always = if (self.min_remaining_hp == 0) 0 else @max(full_bar.mul(min_ratio).as(u8), 1);
+        const sometimes = if (self.max_remaining_hp == 0) 0 else @max(full_bar.mul(max_ratio).as(u8), 1) - always;
+        return .{ .always = always, .sometimes = sometimes };
     }
 };
 
