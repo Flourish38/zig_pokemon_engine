@@ -43,7 +43,10 @@ pub const Fields = struct {
     }
 
     pub fn resolve_turn(self: *Fields, alloc: Allocator, i: u32, moves: [2]Move) !void {
-        const field = self.fields.items[i];
+        const initial_len = self.fields.items.len;
+        errdefer self.fields.items.len = initial_len; // undo in case of error
+        var field = self.fields.items[i];
+        field.parent = i; // modify the copied field only!
         if (field.pokes[1].spe == field.pokes[0].spe) return error.SpeedTie;
         const goes_first: u1 = if (field.pokes[0].spe > field.pokes[1].spe) 0 else 1;
         var first_buf: [3]Field = undefined;
@@ -79,6 +82,32 @@ pub const Fields = struct {
     pub fn deinit(self: *Fields, alloc: Allocator) void {
         self.fields.deinit(alloc);
         self.unprocessed.deinit(alloc);
+    }
+
+    const Formatter = struct {
+        fields: *const Fields,
+        i: u32,
+
+        pub fn format(f: Formatter, writer: *std.Io.Writer) !void {
+            const field = f.fields.fields.items[f.i];
+            if (field.parent != f.i) {
+                const parent = f.fields.fields.items[field.parent];
+                try writer.print("{f}\n{d} -> {d}:\t{d}\n", .{ f.fields.formatter(field.parent), field.parent, f.i, field.p / parent.p });
+            }
+
+            for (field.pokes) |p| {
+                try writer.print("{}-{}\t[", .{ p.min_remaining_hp, p.max_remaining_hp });
+                try writer.splatByteAll(':', p.min_remaining_hp);
+                try writer.splatByteAll('.', p.max_remaining_hp - p.min_remaining_hp);
+                try writer.splatByteAll(' ', p.max_hp - p.max_remaining_hp);
+                try writer.writeAll("]\n");
+            }
+            try writer.print("{d}:\t{d}\n", .{ f.i, field.p });
+        }
+    };
+
+    pub fn formatter(self: *const Fields, i: u32) Formatter {
+        return .{ .fields = self, .i = i };
     }
 };
 
@@ -116,6 +145,7 @@ fn CounterList(T: type) type {
 
 pub const Field = struct {
     p: f64,
+    parent: u32 = 0,
     pokes: [2]Pokemon,
 
     fn apply_outcome(self: Field, target: u1, new: Pokemon, p: f64) Field {
@@ -140,13 +170,9 @@ pub const Field = struct {
         var crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
         const crit_p_dead = crit.p_dead();
         if (no_crit_p_dead > 0.0) {
-            assert(crit_p_dead > 0.0); // SURELY this must be true
-            var dead = no_crit;
-            dead.max_remaining_hp = 0;
-            assert(dead.p_dead() == 1.0);
-            // crit is NOT guaranteed to kill!! DUH
+            assert(crit_p_dead > 0.0);
             const p_dead: f64 = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;
-            outcomes.add(self.apply_outcome(move_target, dead, p_dead));
+            outcomes.add(self.apply_outcome(move_target, no_crit.dead(), p_dead));
 
             if (crit_p_dead < 1.0) {
                 outcomes.add(self.apply_outcome(move_target, crit, (1.0 - crit_p_dead) / 24.0));
@@ -158,10 +184,7 @@ pub const Field = struct {
             if (crit_p_dead == 0.0 or crit_p_dead == 1.0) {
                 outcomes.add(self.apply_outcome(move_target, crit, 1.0 / 24.0));
             } else {
-                var dead = crit;
-                dead.max_remaining_hp = 0;
-                assert(dead.p_dead() == 1.0);
-                outcomes.add(self.apply_outcome(move_target, dead, crit_p_dead / 24.0));
+                outcomes.add(self.apply_outcome(move_target, crit.dead(), crit_p_dead / 24.0));
                 outcomes.add(self.apply_outcome(move_target, crit, (1.0 - crit_p_dead) / 24.0));
             }
         }
@@ -182,6 +205,7 @@ pub const Field = struct {
 pub const Pokemon = struct {
     max_remaining_hp: u16,
     min_remaining_hp: u16,
+    max_hp: u16,
     atk: u16,
     def: u16,
     spe: u16,
@@ -190,7 +214,7 @@ pub const Pokemon = struct {
     attack_history: AttackHistory,
 
     pub fn init(hp: u16, atk: u16, def: u16, spe: u16, level: u8) Pokemon {
-        return .{ .max_remaining_hp = hp, .min_remaining_hp = hp, .atk = atk, .def = def, .spe = spe, .level = level, .attack_history = AttackHistory.empty };
+        return .{ .max_remaining_hp = hp, .min_remaining_hp = hp, .max_hp = hp, .atk = atk, .def = def, .spe = spe, .level = level, .attack_history = AttackHistory.empty };
     }
 
     pub fn receive_attack(self: Pokemon, level: u8, a: u16, power: u16, base_ctx: BaseDamageContext, attack_ctx: AttackContext) !Pokemon {
@@ -254,7 +278,21 @@ pub const Pokemon = struct {
         assert(newly_dead != 0); // if this trips, you called the function twice on the same Pokemon.
         const result: f64 = @as(f64, @floatFromInt(newly_dead)) / @as(f64, @floatFromInt(self.denominator));
         self.denominator = next_denominator;
+        for (distribution, 1..) |p, new_min_remaining_hp| {
+            if (p != 0) {
+                self.min_remaining_hp = @intCast(new_min_remaining_hp);
+                break;
+            }
+        }
         return result;
+    }
+
+    pub fn dead(self: Pokemon) Pokemon {
+        var new = self;
+        new.min_remaining_hp = 0;
+        new.max_remaining_hp = 0;
+        assert(new.p_dead() == 1.0);
+        return new;
     }
 };
 

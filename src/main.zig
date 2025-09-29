@@ -32,19 +32,18 @@ pub fn main() !void {
     }
 
     var max_p: f64 = 0.0;
-    var max_idx: usize = 0;
+    var max_idx: u32 = 0;
 
     for (fields.fields.items, 0..) |field, i| {
         if (field.p > max_p) {
             if (field.winner()) |_| {
                 max_p = field.p;
-                max_idx = i;
+                max_idx = @intCast(i);
             }
         }
     }
-    const max_winning_field = fields.fields.items[max_idx];
 
-    std.debug.print("{d}:  {d}\n{any}\n{any}\n{any}\n", .{ max_idx, max_winning_field.p, max_winning_field.pokes, max_winning_field.pokes[0].attack_history.attacks(), max_winning_field.pokes[1].attack_history.attacks() });
+    std.debug.print("{f}", .{fields.formatter(max_idx)});
 
     const bulbasaur_wins = fields.p_win(0);
     const charmander_wins = fields.p_win(1);
