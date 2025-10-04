@@ -24,7 +24,7 @@ pub fn main() !void {
     const tackle: poke.Move = .{ .power = 40 };
     const scratch: poke.Move = .{ .power = 40 };
 
-    var fields = try poke.Fields.init(alloc, .{ .p = 1.0, .pokes = .{ bulbasaur, charmander } });
+    var fields = try poke.Fields.init(alloc, .{ .pokes = .{ bulbasaur, charmander } });
     defer fields.deinit(alloc);
 
     while (fields.unprocessed.pop()) |i| {
@@ -34,10 +34,12 @@ pub fn main() !void {
     var max_p: f64 = 0.0;
     var max_idx: u32 = 0;
 
-    for (fields.fields.items, 0..) |field, i| {
-        if (field.p > max_p) {
+    const gt_slice = fields.game_tree.slice();
+    for (gt_slice.items(.field), gt_slice.items(.p), 0..) |index, p, i| {
+        const field = fields.fields.get(index);
+        if (p > max_p) {
             if (field.winner()) |_| {
-                max_p = field.p;
+                max_p = p;
                 max_idx = @intCast(i);
             }
         }
@@ -47,5 +49,5 @@ pub fn main() !void {
 
     const bulbasaur_wins = fields.p_win(0);
     const charmander_wins = fields.p_win(1);
-    std.debug.print("{d}\tBulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ fields.fields.items.len, bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
+    std.debug.print("{d}\tBulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ fields.fields.count(), bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
 }

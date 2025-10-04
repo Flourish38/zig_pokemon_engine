@@ -6,73 +6,123 @@ fn as_f32(x: anytype) f32 {
     return @floatFromInt(x);
 }
 
-// pub const AttackHistories = struct {
-//     attacks: std.ArrayHashMap(AttackHistory, void, std.array_hash_map.AutoContext(AttackHistory), false),
+pub fn CacheSet(T: type, I: type) type {
+    return struct {
+        data: std.ArrayHashMapUnmanaged(T, void, std.array_hash_map.AutoContext(T), false),
 
-//     pub fn init(alloc: std.mem.Allocator) AttackHistories {
-//         var attacks = std.ArrayHashMap.init(alloc);
-//         // always put no attack history at index 0
-//         attacks.put(AttackHistory.empty, void);
-//         return .{ .attacks = attacks };
-//     }
+        const Index = enum(I) { _ };
 
-//     pub fn get_index(self: AttackHistories, key: AttackHistory) !u32 {
-//         const result = try self.attacks.getOrPut(key);
-//         return result.index;
-//     }
+        const empty: @This() = .{ .data = .empty };
 
-//     pub fn get(self: AttackHistories, index: u32) [8]Attack {
-//         return self.attacks.unmanaged.entries.get(index).key;
-//     }
+        pub fn deinit(self: *@This(), alloc: Allocator) void {
+            self.data.deinit(alloc);
+        }
 
-//     pub fn deinit(self: AttackHistories) void {
-//         self.attacks.deinit();
-//     }
-// };
+        pub fn add(self: *@This(), alloc: Allocator, item: T) !Index {
+            const result = try self.data.getOrPut(alloc, item);
+            return @enumFromInt(result.index);
+        }
+
+        pub fn get(self: @This(), index: Index) T {
+            return self.data.entries.slice().items(.key)[@intFromEnum(index)];
+        }
+
+        pub fn count(self: @This()) usize {
+            return self.data.count();
+        }
+
+        // this obviously invalidates indexes, use carefully. Meant for use in errdefer.
+        pub fn undo(self: *@This(), target_len: usize) void {
+            while (self.count() > target_len) {
+                _ = self.data.pop();
+            }
+        }
+    };
+}
+
+fn last(T: type, slice: []T) T {
+    return slice[slice.len - 1];
+}
 
 pub const Fields = struct {
-    fields: std.ArrayList(Field),
+    const Index = CacheSet(Field, u32).Index;
+    const Entry = Distribution(Field).Entry;
+
+    const GameTreeNode = struct {
+        parent: u32,
+        field: Index,
+        p: f64,
+    };
+
+    game_tree: std.MultiArrayList(GameTreeNode),
+    fields: CacheSet(Field, u32),
     unprocessed: std.ArrayList(u32),
 
     pub fn init(alloc: Allocator, field: Field) !Fields {
-        var fields = try std.ArrayList(Field).initCapacity(alloc, 1);
-        fields.appendAssumeCapacity(field);
-        var unprocessed = try std.ArrayList(u32).initCapacity(alloc, 1);
-        unprocessed.appendAssumeCapacity(0);
-        return .{ .fields = fields, .unprocessed = unprocessed };
+        const fields = CacheSet(Field, u32).empty;
+        const game_tree = std.MultiArrayList(GameTreeNode).empty;
+        const unprocessed = std.ArrayList(u32).empty;
+        var result = Fields{ .fields = fields, .unprocessed = unprocessed, .game_tree = game_tree };
+        try result.add_node(alloc, 0, 1.0, field);
+        return result;
+    }
+
+    fn add_node(self: *Fields, alloc: Allocator, parent: u32, p: f64, field: Field) !void {
+        const initial_count = self.fields.count();
+        const index = try self.fields.add(alloc, field);
+        errdefer self.fields.undo(initial_count);
+        const i = self.game_tree.len;
+        try self.game_tree.append(alloc, .{ .parent = parent, .field = index, .p = p });
+        errdefer self.game_tree.len -= 1;
+        if (field.winner()) |_| {} else {
+            try self.unprocessed.append(alloc, @intCast(i));
+        }
     }
 
     pub fn resolve_turn(self: *Fields, alloc: Allocator, i: u32, moves: [2]Move) !void {
-        const initial_len = self.fields.items.len;
-        errdefer self.fields.items.len = initial_len; // undo in case of error
-        var field = self.fields.items[i];
-        field.parent = i; // modify the copied field only!
+        // undo in case of error
+        const initial_count = self.fields.count();
+        const initial_game_tree_len = self.game_tree.len;
+        errdefer self.fields.undo(initial_count);
+        errdefer self.undo(initial_game_tree_len);
+
+        const node = self.game_tree.get(i);
+        const field = self.fields.get(node.field);
         if (field.pokes[1].spe == field.pokes[0].spe) return error.SpeedTie;
         const goes_first: u1 = if (field.pokes[0].spe > field.pokes[1].spe) 0 else 1;
-        var first_buf: [3]Field = undefined;
-        const first_outcomes = try field.possible_outcomes(goes_first, moves[goes_first], &first_buf);
-        for (first_buf[0..first_outcomes]) |outcome| {
-            if (outcome.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
-                try self.fields.append(alloc, outcome);
+
+        var first_buf = Distribution(Field).Array(3).undef;
+        const first_outcomes = try field.possible_outcomes(goes_first, moves[goes_first], first_buf.slice());
+        for (first_buf.data[0..first_outcomes]) |outcome| {
+            const p = node.p * outcome.p;
+            if (outcome.v.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
+                try self.add_node(alloc, i, p, outcome.v);
             } else {
-                var second_buf: [3]Field = undefined;
-                const second_outcomes = try outcome.possible_outcomes(1 - goes_first, moves[1 - goes_first], &second_buf);
-                for (second_buf[0..second_outcomes], self.fields.items.len..) |result, j| {
-                    try self.fields.append(alloc, result);
-                    if (result.winner()) |_| {} else {
-                        try self.unprocessed.append(alloc, @intCast(j));
-                    }
+                var second_buf = Distribution(Field).Array(3).undef;
+                const second_outcomes = try outcome.v.possible_outcomes(1 - goes_first, moves[1 - goes_first], second_buf.slice());
+                for (second_buf.data[0..second_outcomes]) |result| {
+                    try self.add_node(alloc, i, p * result.p, result.v);
                 }
+            }
+        }
+    }
+
+    fn undo(self: *Fields, target_game_tree_len: usize) void {
+        while (self.game_tree.len > target_game_tree_len) {
+            _ = self.game_tree.pop();
+            if (last(u32, self.unprocessed.items) == self.game_tree.len) {
+                _ = self.unprocessed.pop();
             }
         }
     }
 
     pub fn p_win(self: Fields, winner: u1) f64 {
         var p: f64 = 0.0;
-        for (self.fields.items) |field| {
-            if (field.winner()) |w| {
+        const slice = self.game_tree.slice();
+        for (slice.items(.field), 0..) |index, i| {
+            if (self.fields.get(index).winner()) |w| {
                 if (w == winner) {
-                    p += field.p;
+                    p += slice.items(.p)[i];
                 }
             }
         }
@@ -80,8 +130,9 @@ pub const Fields = struct {
     }
 
     pub fn deinit(self: *Fields, alloc: Allocator) void {
-        self.fields.deinit(alloc);
         self.unprocessed.deinit(alloc);
+        self.game_tree.deinit(alloc);
+        self.fields.deinit(alloc);
     }
 
     const Formatter = struct {
@@ -89,16 +140,17 @@ pub const Fields = struct {
         i: u32,
 
         pub fn format(f: Formatter, writer: *std.Io.Writer) !void {
-            const field = f.fields.fields.items[f.i];
-            if (field.parent != f.i) {
-                const parent = f.fields.fields.items[field.parent];
-                try writer.print("{f}\n{d} -> {d}:\t{d}\n", .{ f.fields.formatter(field.parent), field.parent, f.i, field.p / parent.p });
+            const node = f.fields.game_tree.get(f.i);
+            const field = f.fields.fields.get(node.field);
+            if (node.parent != f.i) {
+                const parent_node = f.fields.game_tree.get(node.parent);
+                try writer.print("{f}\n{d} -> {d}:\t{d}\n", .{ f.fields.formatter(node.parent), node.parent, f.i, node.p / parent_node.p });
             }
 
             for (field.pokes) |p| {
                 try writer.print("{}-{} / {}\t{f}\n", .{ p.min_remaining_hp, p.max_remaining_hp, p.max_hp, p.healthbar() });
             }
-            try writer.print("{d}:\t{d}\n", .{ f.i, field.p });
+            try writer.print("{d}:\t{d}\n", .{ f.i, node.p });
         }
     };
 
@@ -111,48 +163,72 @@ pub const Move = struct {
     power: u16,
 };
 
-fn CounterList(T: type) type {
-    return union(enum) {
-        counter: usize,
-        list: std.ArrayList(T),
+fn Distribution(T: type) type {
+    return struct {
+        const Entry = struct { p: f64, v: T };
 
-        pub fn init(maybe_buf: ?[]T) @This() {
-            return if (maybe_buf) |buf|
-                .{ .list = .initBuffer(buf) }
-            else
-                .{ .counter = 0 };
-        }
+        pub fn Array(n: comptime_int) type {
+            return struct {
+                data: [n]Entry,
 
-        pub fn len(s: @This()) usize {
-            return switch (s) {
-                .counter => |count| count,
-                .list => |list| list.items.len,
+                const undef: @This() = .{ .data = undefined };
+
+                pub fn slice(self: *@This()) Slice {
+                    return .{ .data = &self.data };
+                }
             };
         }
 
-        pub fn add(s: *@This(), f: T) void {
-            switch (s.*) {
-                .counter => |*count| count.* += 1,
-                .list => |*list| list.appendAssumeCapacity(f),
+        const Slice = struct {
+            data: []Entry,
+
+            const empty: @This() = .{ .data = &.{} };
+
+            // if self.data.len == 0, this will serve as just a counter, not a list.
+            pub fn list(self: @This()) List {
+                return .{ .data = std.ArrayList(Entry).initBuffer(self.data) };
             }
-        }
+        };
+
+        const List = struct {
+            data: std.ArrayList(Entry),
+
+            pub fn add(self: *@This(), p: f64, v: T) void {
+                if (self.data.capacity == 0) {
+                    self.data.items.len += 1;
+                } else {
+                    self.data.appendAssumeCapacity(.{ .p = p, .v = v });
+                }
+            }
+
+            pub fn complete(self: @This(), v: T) f64 {
+                var current_p: f64 = 0.0;
+                for (self.data.items) |entry| {
+                    current_p += entry.p;
+                }
+                const new_p = 1.0 - current_p;
+                self.add(new_p, v);
+                return new_p;
+            }
+
+            pub fn len(self: @This()) usize {
+                return self.data.items.len;
+            }
+        };
     };
 }
 
 pub const Field = struct {
-    p: f64,
-    parent: u32 = 0,
     pokes: [2]Pokemon,
 
-    fn apply_outcome(self: Field, target: u1, new: Pokemon, p: f64) Field {
+    fn apply_outcome(self: Field, target: u1, new: Pokemon) Field {
         var result = self;
         result.pokes[target] = new;
-        result.p *= p;
         return result;
     }
 
-    pub fn possible_outcomes(self: Field, move_user: u1, move: Move, buf: ?[]Field) !usize {
-        var outcomes = CounterList(Field).init(buf);
+    pub fn possible_outcomes(self: Field, move_user: u1, move: Move, buf: Distribution(Field).Slice) !usize {
+        var outcomes = buf.list();
         errdefer assert(outcomes.len() == 0); // buffer is unmodified in the case of an error
         const move_target = 1 - move_user;
         const user = self.pokes[move_user];
@@ -160,28 +236,28 @@ pub const Field = struct {
         var no_crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = false }, .{ .stab = false, .type = 0 });
         const no_crit_p_dead = no_crit.p_dead();
         if (no_crit_p_dead == 1.0) {
-            outcomes.add(self.apply_outcome(move_target, no_crit, 1.0));
+            outcomes.add(1.0, self.apply_outcome(move_target, no_crit));
             return outcomes.len();
         }
         var crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
         const crit_p_dead = crit.p_dead();
         if (no_crit_p_dead > 0.0) {
             assert(crit_p_dead > 0.0);
-            const p_dead: f64 = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;
-            outcomes.add(self.apply_outcome(move_target, no_crit.dead(), p_dead));
+            const p_dead = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;
+            outcomes.add(p_dead, self.apply_outcome(move_target, no_crit.dead()));
 
             if (crit_p_dead < 1.0) {
-                outcomes.add(self.apply_outcome(move_target, crit, (1.0 - crit_p_dead) / 24.0));
+                outcomes.add((1.0 - crit_p_dead) / 24.0, self.apply_outcome(move_target, crit));
             }
-            outcomes.add(self.apply_outcome(move_target, no_crit, 1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0));
+            outcomes.add(1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0, self.apply_outcome(move_target, no_crit));
         } else {
-            outcomes.add(self.apply_outcome(move_target, no_crit, 23.0 / 24.0));
+            outcomes.add(23.0 / 24.0, self.apply_outcome(move_target, no_crit));
 
             if (crit_p_dead == 0.0 or crit_p_dead == 1.0) {
-                outcomes.add(self.apply_outcome(move_target, crit, 1.0 / 24.0));
+                outcomes.add(1.0 / 24.0, self.apply_outcome(move_target, crit));
             } else {
-                outcomes.add(self.apply_outcome(move_target, crit.dead(), crit_p_dead / 24.0));
-                outcomes.add(self.apply_outcome(move_target, crit, (1.0 - crit_p_dead) / 24.0));
+                outcomes.add(crit_p_dead / 24.0, self.apply_outcome(move_target, crit.dead()));
+                outcomes.add((1.0 - crit_p_dead) / 24.0, self.apply_outcome(move_target, crit));
             }
         }
         return outcomes.len();
@@ -331,6 +407,7 @@ pub const AttackHistory = struct {
         }
         self.data[self.len] = attack;
         self.len += 1;
+        std.sort.insertion(u16, @ptrCast(self.data[0..self.len]), {}, std.sort.desc(u16));
     }
 };
 
