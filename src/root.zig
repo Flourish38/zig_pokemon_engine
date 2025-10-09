@@ -1,6 +1,8 @@
 const std = @import("std");
+const stats = @import("stats.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const Distribution = stats.Distribution;
 
 fn as_f32(x: anytype) f32 {
     return @floatFromInt(x);
@@ -45,8 +47,8 @@ fn last(T: type, slice: []T) T {
 }
 
 pub const Fields = struct {
+    const D = Distribution(f64).Of(Field);
     const Index = CacheSet(Field, u32).Index;
-    const Entry = Distribution(Field).Entry;
 
     const GameTreeNode = struct {
         parent: u32,
@@ -91,17 +93,19 @@ pub const Fields = struct {
         if (field.pokes[1].spe == field.pokes[0].spe) return error.SpeedTie;
         const goes_first: u1 = if (field.pokes[0].spe > field.pokes[1].spe) 0 else 1;
 
-        var first_buf = Distribution(Field).Array(3).undef;
-        const first_outcomes = try field.possible_outcomes(goes_first, moves[goes_first], first_buf.slice());
-        for (first_buf.data[0..first_outcomes]) |outcome| {
-            const p = node.p * outcome.p;
-            if (outcome.v.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
-                try self.add_node(alloc, i, p, outcome.v);
+        var first_buf = D.Array(3).undef;
+        const first_outcomes_len = try field.possible_outcomes(goes_first, moves[goes_first], first_buf.slice());
+        const first_outcomes = first_buf.sliceTo(first_outcomes_len);
+        for (first_outcomes.vs(), first_outcomes.ps()) |outcome, outcome_p| {
+            const p = node.p * outcome_p;
+            if (outcome.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
+                try self.add_node(alloc, i, p, outcome);
             } else {
-                var second_buf = Distribution(Field).Array(3).undef;
-                const second_outcomes = try outcome.v.possible_outcomes(1 - goes_first, moves[1 - goes_first], second_buf.slice());
-                for (second_buf.data[0..second_outcomes]) |result| {
-                    try self.add_node(alloc, i, p * result.p, result.v);
+                var second_buf = D.Array(3).undef;
+                const second_outcomes_len = try outcome.possible_outcomes(1 - goes_first, moves[1 - goes_first], second_buf.slice());
+                const second_outcomes = second_buf.sliceTo(second_outcomes_len);
+                for (second_outcomes.vs(), second_outcomes.ps()) |result, result_p| {
+                    try self.add_node(alloc, i, p * result_p, result);
                 }
             }
         }
@@ -163,61 +167,6 @@ pub const Move = struct {
     power: u16,
 };
 
-fn Distribution(T: type) type {
-    return struct {
-        const Entry = struct { p: f64, v: T };
-
-        pub fn Array(n: comptime_int) type {
-            return struct {
-                data: [n]Entry,
-
-                const undef: @This() = .{ .data = undefined };
-
-                pub fn slice(self: *@This()) Slice {
-                    return .{ .data = &self.data };
-                }
-            };
-        }
-
-        const Slice = struct {
-            data: []Entry,
-
-            const empty: @This() = .{ .data = &.{} };
-
-            // if self.data.len == 0, this will serve as just a counter, not a list.
-            pub fn list(self: @This()) List {
-                return .{ .data = std.ArrayList(Entry).initBuffer(self.data) };
-            }
-        };
-
-        const List = struct {
-            data: std.ArrayList(Entry),
-
-            pub fn add(self: *@This(), p: f64, v: T) void {
-                if (self.data.capacity == 0) {
-                    self.data.items.len += 1;
-                } else {
-                    self.data.appendAssumeCapacity(.{ .p = p, .v = v });
-                }
-            }
-
-            pub fn complete(self: @This(), v: T) f64 {
-                var current_p: f64 = 0.0;
-                for (self.data.items) |entry| {
-                    current_p += entry.p;
-                }
-                const new_p = 1.0 - current_p;
-                self.add(new_p, v);
-                return new_p;
-            }
-
-            pub fn len(self: @This()) usize {
-                return self.data.items.len;
-            }
-        };
-    };
-}
-
 pub const Field = struct {
     pokes: [2]Pokemon,
 
@@ -227,7 +176,7 @@ pub const Field = struct {
         return result;
     }
 
-    pub fn possible_outcomes(self: Field, move_user: u1, move: Move, buf: Distribution(Field).Slice) !usize {
+    pub fn possible_outcomes(self: Field, move_user: u1, move: Move, buf: Fields.D) !usize {
         var outcomes = buf.list();
         errdefer assert(outcomes.len() == 0); // buffer is unmodified in the case of an error
         const move_target = 1 - move_user;
@@ -311,11 +260,12 @@ pub const Pokemon = struct {
 
     // can't be called twice on the same Pokemon, otherwise the assertion will trip.
     pub fn p_dead(self: *Pokemon) f64 {
-        if (self.min_remaining_hp > 0) return 0;
-        if (self.max_remaining_hp == 0) return 1;
+        if (self.min_remaining_hp > 0) return 0.0;
+        if (self.max_remaining_hp == 0) return 1.0;
         // P(dead) between 0 and 1, must be computed
-        var distribution: [128]u32 = @splat(0);
-        distribution[self.max_remaining_hp - 1] = 1;
+        var distribution = Distribution(u32).Array(128).zeros;
+        const dist = &distribution.ps;
+        dist[self.max_remaining_hp - 1] = 1;
         var total_dead: u64 = 0;
         for (self.attack_history.attacks()) |attack| {
             total_dead *= 16;
@@ -329,28 +279,29 @@ pub const Pokemon = struct {
                     break;
                 n_min_damage += 1;
             }
-            for (distribution[0..self.max_remaining_hp], 0..) |p, extra_hp| {
+            for (dist[0..self.max_remaining_hp], 0..) |p, extra_hp| {
                 if (p == 0) continue;
                 // safe to mutate since we already captured its value in `p`
-                distribution[extra_hp] *= n_min_damage;
+                dist[extra_hp] *= n_min_damage;
                 for (distributed[n_min_damage..]) |damage| {
                     const extra_damage = damage - min_damage;
                     if (extra_damage > extra_hp) {
                         total_dead += p;
                     } else {
-                        distribution[extra_hp - extra_damage] += p;
+                        dist[extra_hp - extra_damage] += p;
                     }
                 }
             }
         }
         const total_denominator: u64 = @as(u64, 1) << @intCast(4 * self.attack_history.len);
+        assert(distribution.slice().remaining(@truncate(total_denominator)) == total_dead);
         const next_denominator: u32 = @intCast(total_denominator - total_dead);
         const previously_dead = total_denominator - self.denominator;
         const newly_dead = total_dead - previously_dead;
         assert(newly_dead != 0); // if this trips, you called the function twice on the same Pokemon.
         const result: f64 = @as(f64, @floatFromInt(newly_dead)) / @as(f64, @floatFromInt(self.denominator));
         self.denominator = next_denominator;
-        for (distribution, 1..) |p, new_min_remaining_hp| {
+        for (dist, 1..) |p, new_min_remaining_hp| {
             if (p != 0) {
                 self.min_remaining_hp = @intCast(new_min_remaining_hp);
                 break;
