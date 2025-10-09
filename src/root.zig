@@ -1,8 +1,8 @@
 const std = @import("std");
 const stats = @import("stats.zig");
+const MultiSlice = @import("multi_slice.zig").MultiSlice;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-const Distribution = stats.Distribution;
 
 fn as_f32(x: anytype) f32 {
     return @floatFromInt(x);
@@ -47,7 +47,11 @@ fn last(T: type, slice: []T) T {
 }
 
 pub const Fields = struct {
-    const D = Distribution(f64).Of(Field);
+    const Entry = struct {
+        p: f64,
+        v: Field,
+    };
+    const D = MultiSlice(Entry);
     const Index = CacheSet(Field, u32).Index;
 
     const GameTreeNode = struct {
@@ -93,18 +97,16 @@ pub const Fields = struct {
         if (field.pokes[1].spe == field.pokes[0].spe) return error.SpeedTie;
         const goes_first: u1 = if (field.pokes[0].spe > field.pokes[1].spe) 0 else 1;
 
-        var first_buf = D.Array(3).undef;
-        const first_outcomes_len = try field.possible_outcomes(goes_first, moves[goes_first], first_buf.slice());
-        const first_outcomes = first_buf.sliceTo(first_outcomes_len);
-        for (first_outcomes.vs(), first_outcomes.ps()) |outcome, outcome_p| {
+        var first_buf: D.Array(3) = undefined;
+        const first_outcomes = try field.possible_outcomes(goes_first, moves[goes_first], first_buf.slice());
+        for (first_outcomes.items(.v), first_outcomes.items(.p)) |outcome, outcome_p| {
             const p = node.p * outcome_p;
             if (outcome.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
                 try self.add_node(alloc, i, p, outcome);
             } else {
-                var second_buf = D.Array(3).undef;
-                const second_outcomes_len = try outcome.possible_outcomes(1 - goes_first, moves[1 - goes_first], second_buf.slice());
-                const second_outcomes = second_buf.sliceTo(second_outcomes_len);
-                for (second_outcomes.vs(), second_outcomes.ps()) |result, result_p| {
+                var second_buf: D.Array(3) = undefined;
+                const second_outcomes = try outcome.possible_outcomes(1 - goes_first, moves[1 - goes_first], second_buf.slice());
+                for (second_outcomes.items(.v), second_outcomes.items(.p)) |result, result_p| {
                     try self.add_node(alloc, i, p * result_p, result);
                 }
             }
@@ -176,40 +178,51 @@ pub const Field = struct {
         return result;
     }
 
-    pub fn possible_outcomes(self: Field, move_user: u1, move: Move, buf: Fields.D) !usize {
+    pub fn possible_outcomes(self: Field, move_user: u1, move: Move, buf: Fields.D) !Fields.D.Const {
         var outcomes = buf.list();
-        errdefer assert(outcomes.len() == 0); // buffer is unmodified in the case of an error
+        errdefer assert(outcomes.slice.len == 0); // buffer is unmodified in the case of an error
         const move_target = 1 - move_user;
         const user = self.pokes[move_user];
         const target = self.pokes[move_target];
         var no_crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = false }, .{ .stab = false, .type = 0 });
         const no_crit_p_dead = no_crit.p_dead();
         if (no_crit_p_dead == 1.0) {
-            outcomes.add(1.0, self.apply_outcome(move_target, no_crit));
-            return outcomes.len();
+            outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = self.apply_outcome(move_target, no_crit) });
+            return outcomes.slice.asConst();
         }
         var crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
         const crit_p_dead = crit.p_dead();
         if (no_crit_p_dead > 0.0) {
             assert(crit_p_dead > 0.0);
             const p_dead = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;
-            outcomes.add(p_dead, self.apply_outcome(move_target, no_crit.dead()));
+            outcomes.appendAssumeCapacity(.{ .p = p_dead, .v = self.apply_outcome(move_target, no_crit.dead()) });
 
             if (crit_p_dead < 1.0) {
-                outcomes.add((1.0 - crit_p_dead) / 24.0, self.apply_outcome(move_target, crit));
+                outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, crit) });
             }
-            outcomes.add(1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0, self.apply_outcome(move_target, no_crit));
+            outcomes.appendAssumeCapacity(.{ .p = 1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, no_crit) });
         } else {
-            outcomes.add(23.0 / 24.0, self.apply_outcome(move_target, no_crit));
+            outcomes.appendAssumeCapacity(.{ .p = 23.0 / 24.0, .v = self.apply_outcome(move_target, no_crit) });
 
             if (crit_p_dead == 0.0 or crit_p_dead == 1.0) {
-                outcomes.add(1.0 / 24.0, self.apply_outcome(move_target, crit));
+                outcomes.appendAssumeCapacity(.{ .p = 1.0 / 24.0, .v = self.apply_outcome(move_target, crit) });
             } else {
-                outcomes.add(crit_p_dead / 24.0, self.apply_outcome(move_target, crit.dead()));
-                outcomes.add((1.0 - crit_p_dead) / 24.0, self.apply_outcome(move_target, crit));
+                outcomes.appendAssumeCapacity(.{ .p = crit_p_dead / 24.0, .v = self.apply_outcome(move_target, crit.dead()) });
+                outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, crit) });
             }
         }
-        return outcomes.len();
+        return outcomes.slice.asConst();
+    }
+
+    pub fn num_outcomes(self: Field, move_user: u1, move: Move) !usize {
+        const user = self.pokes[move_user];
+        const target = self.pokes[1 - move_user];
+        var no_crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = false }, .{ .stab = false, .type = 0 });
+        const no_crit_p_dead = no_crit.p_dead();
+        if (no_crit_p_dead == 1.0) return 1;
+        var crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
+        const crit_p_dead = crit.p_dead();
+        return if (crit_p_dead == 0.0 or crit_p_dead == 1.0) 2 else 3;
     }
 
     pub fn winner(self: Field) ?u1 {
@@ -263,8 +276,7 @@ pub const Pokemon = struct {
         if (self.min_remaining_hp > 0) return 0.0;
         if (self.max_remaining_hp == 0) return 1.0;
         // P(dead) between 0 and 1, must be computed
-        var distribution = Distribution(u32).Array(128).zeros;
-        const dist = &distribution.ps;
+        var dist: [128]u32 = .{0} ** 128;
         dist[self.max_remaining_hp - 1] = 1;
         var total_dead: u64 = 0;
         for (self.attack_history.attacks()) |attack| {
@@ -294,7 +306,7 @@ pub const Pokemon = struct {
             }
         }
         const total_denominator: u64 = @as(u64, 1) << @intCast(4 * self.attack_history.len);
-        assert(distribution.slice().remaining(@truncate(total_denominator)) == total_dead);
+        assert(stats.pRemainingTotal(dist, @truncate(total_denominator)) == total_dead);
         const next_denominator: u32 = @intCast(total_denominator - total_dead);
         const previously_dead = total_denominator - self.denominator;
         const newly_dead = total_dead - previously_dead;
