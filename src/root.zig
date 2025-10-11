@@ -350,17 +350,17 @@ pub const Pokemon = struct {
             try writer.writeByte('[');
             const config = std.Io.tty.Config.detect(std.fs.File.stdout());
             config.setColor(writer, always_color) catch return error.WriteFailed;
-            try writer.splatByteAll(':', f.always);
+            try writer.splatByteAll('=', f.always);
             if (f.always + f.sometimes > next_color) {
-                try writer.splatByteAll('.', next_color - f.always);
+                try writer.splatByteAll('-', next_color - f.always);
                 config.setColor(writer, switch (always_color) {
                     .red => .yellow,
                     .yellow => .green,
                     else => unreachable,
                 }) catch return error.WriteFailed;
-                try writer.splatByteAll('.', f.sometimes + f.always - next_color);
+                try writer.splatByteAll('-', f.sometimes + f.always - next_color);
             } else {
-                try writer.splatByteAll('.', f.sometimes);
+                try writer.splatByteAll('-', f.sometimes);
             }
             try writer.splatByteAll(' ', blank);
             config.setColor(writer, Color.reset) catch return error.WriteFailed;
