@@ -3,6 +3,7 @@ const stats = @import("stats.zig");
 const MultiSlice = @import("multi_slice.zig").MultiSlice;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const Color = std.Io.tty.Color;
 
 fn as_f32(x: anytype) f32 {
     return @floatFromInt(x);
@@ -276,9 +277,13 @@ pub const Pokemon = struct {
         if (self.min_remaining_hp > 0) return 0.0;
         if (self.max_remaining_hp == 0) return 1.0;
         // P(dead) between 0 and 1, must be computed
-        var dist: [128]u32 = .{0} ** 128;
+        const Den = @TypeOf(self.denominator);
+        const Dead = u64;
+        comptime assert(@typeInfo(Dead).int.bits >= @typeInfo(Den).int.bits);
+
+        var dist: [128]Den = .{0} ** 128;
         dist[self.max_remaining_hp - 1] = 1;
-        var total_dead: u64 = 0;
+        var total_dead: Dead = 0;
         for (self.attack_history.attacks()) |attack| {
             total_dead *= 16;
             const distributed = attack.distribute().as(u16);
@@ -305,10 +310,10 @@ pub const Pokemon = struct {
                 }
             }
         }
-        const total_denominator: u64 = @as(u64, 1) << @intCast(4 * self.attack_history.len);
+        const total_denominator = if (self.attack_history.len == @typeInfo(Dead).int.bits / 4) 0 else @as(Dead, 1) << @intCast(4 * self.attack_history.len);
         assert(stats.pRemainingTotal(dist, @truncate(total_denominator)) == total_dead);
-        const next_denominator: u32 = @intCast(total_denominator - total_dead);
-        const previously_dead = total_denominator - self.denominator;
+        const next_denominator: Den = @intCast(total_denominator -% total_dead);
+        const previously_dead = total_denominator -% self.denominator;
         const newly_dead = total_dead - previously_dead;
         assert(newly_dead != 0); // if this trips, you called the function twice on the same Pokemon.
         const result: f64 = @as(f64, @floatFromInt(newly_dead)) / @as(f64, @floatFromInt(self.denominator));
@@ -336,10 +341,29 @@ pub const Pokemon = struct {
 
         pub fn format(f: Healthbar, writer: *std.Io.Writer) !void {
             const blank = 48 - f.always - f.sometimes;
+            const always_color, const next_color: u8 = switch (f.always) {
+                0...9 => .{ Color.red, 9 },
+                10...24 => .{ Color.yellow, 24 },
+                25...48 => .{ Color.green, 48 },
+                else => unreachable,
+            };
             try writer.writeByte('[');
+            const config = std.Io.tty.Config.detect(std.fs.File.stdout());
+            config.setColor(writer, always_color) catch return error.WriteFailed;
             try writer.splatByteAll(':', f.always);
-            try writer.splatByteAll('.', f.sometimes);
+            if (f.always + f.sometimes > next_color) {
+                try writer.splatByteAll('.', next_color - f.always);
+                config.setColor(writer, switch (always_color) {
+                    .red => .yellow,
+                    .yellow => .green,
+                    else => unreachable,
+                }) catch return error.WriteFailed;
+                try writer.splatByteAll('.', f.sometimes + f.always - next_color);
+            } else {
+                try writer.splatByteAll('.', f.sometimes);
+            }
             try writer.splatByteAll(' ', blank);
+            config.setColor(writer, Color.reset) catch return error.WriteFailed;
             try writer.writeByte(']');
         }
     };
@@ -578,6 +602,6 @@ test "lvl 5 Bulbasaur Charmander Nocrit" {
         }
         if (charmander.max_remaining_hp == 0) break;
     }
-    try std.testing.expect(p_remaining < 1.0 / @as(f64, @floatFromInt(1 << 4 * 6))); // should be exactly 0, but it's fine if it's not
+    try std.testing.expect(@abs(p_remaining) < 1.0 / @as(f64, @floatFromInt(1 << 4 * 6))); // should be exactly 0, but it's fine if it's not
     try std.testing.expect(0.275799 < charmander_wins and charmander_wins < 0.2758); // calculated externally, this is (1 - 1/16^4)(1 - (15/16)^5)
 }

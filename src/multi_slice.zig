@@ -254,7 +254,7 @@ pub fn MultiSlice(comptime Elem: type) type {
                         .ptrs = undefined,
                         .len = N,
                     };
-                    var ptr: [*]u8 = @constCast(&self.bytes);
+                    var ptr: [*]u8 = &self.bytes;
                     for (sizes.bytes, sizes.fields) |field_size, i| {
                         result.ptrs[i] = ptr;
                         ptr += field_size * N;
