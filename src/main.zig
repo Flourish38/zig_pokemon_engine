@@ -21,14 +21,15 @@ pub fn main() !void {
     const bulbasaur = Pokemon.init(21, 11, 11, 11, 5);
     const charmander = Pokemon.init(20, 11, 10, 13, 5);
 
-    const tackle: poke.Move = .{ .power = 40 };
-    const scratch: poke.Move = .{ .power = 40 };
+    const tackle: poke.MoveEffect = .{ .power = 40 };
+    // const scratch: poke.MoveEffect = .{ .power = 40 };
+    const growl: poke.MoveEffect = .{ .stat_modification = .{ .stat = .atk, .modifier = @enumFromInt(-1) } };
 
     var fields = try poke.Fields.init(alloc, .{ .pokes = .{ bulbasaur, charmander } });
     defer fields.deinit(alloc);
 
     while (fields.unprocessed.pop()) |i| {
-        try fields.resolve_turn(alloc, i, .{ tackle, scratch });
+        try fields.resolve_turn(alloc, i, .{ tackle, growl });
     }
 
     var max_p: f64 = 0.0;

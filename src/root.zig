@@ -86,7 +86,7 @@ pub const Fields = struct {
         }
     }
 
-    pub fn resolve_turn(self: *Fields, alloc: Allocator, i: u32, moves: [2]Move) !void {
+    pub fn resolve_turn(self: *Fields, alloc: Allocator, i: u32, moves: [2]MoveEffect) !void {
         // undo in case of error
         const initial_count = self.fields.count();
         const initial_game_tree_len = self.game_tree.len;
@@ -166,8 +166,28 @@ pub const Fields = struct {
     }
 };
 
-pub const Move = struct {
+// pub const Type = enum { normal, fighting, flying, poison, ground, rock, bug, ghost, steel, fire, water, grass, electric, psychic, ice, dragon, dark, fairy, typeless, stellar };
+
+// pub const Category = enum {
+//     physical,
+//     special,
+//     status,
+// };
+
+pub const Stat = enum {
+    atk,
+    def,
+    spa,
+    spd,
+    spe,
+};
+
+pub const MoveEffect = union(enum) {
+    // typ: Type,
+    // category: Category,
+    // accuracy: u8,
     power: u16,
+    stat_modification: StatModification,
 };
 
 pub const Field = struct {
@@ -179,52 +199,61 @@ pub const Field = struct {
         return result;
     }
 
-    pub fn possible_outcomes(self: Field, move_user: u1, move: Move, buf: Fields.D) !Fields.D.Const {
+    pub fn possible_outcomes(self: Field, move_user: u1, move: MoveEffect, buf: Fields.D) !Fields.D.Const {
         var outcomes = buf.list();
         errdefer assert(outcomes.slice.len == 0); // buffer is unmodified in the case of an error
         const move_target = 1 - move_user;
         const user = self.pokes[move_user];
         const target = self.pokes[move_target];
-        var no_crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = false }, .{ .stab = false, .type = 0 });
-        const no_crit_p_dead = no_crit.p_dead();
-        if (no_crit_p_dead == 1.0) {
-            outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = self.apply_outcome(move_target, no_crit) });
-            return outcomes.slice.asConst();
-        }
-        var crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
-        const crit_p_dead = crit.p_dead();
-        if (no_crit_p_dead > 0.0) {
-            assert(crit_p_dead > 0.0);
-            const p_dead = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;
-            outcomes.appendAssumeCapacity(.{ .p = p_dead, .v = self.apply_outcome(move_target, no_crit.dead()) });
+        switch (move) {
+            .power => |power| {
+                var no_crit = try target.receive_attack(user.level, user.get_stat(.atk), power, .{ .crit = false }, .{ .stab = false, .type = 0 });
+                const no_crit_p_dead = no_crit.p_dead();
+                if (no_crit_p_dead == 1.0) {
+                    outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = self.apply_outcome(move_target, no_crit) });
+                    return outcomes.slice.asConst();
+                }
+                var crit = try target.receive_attack(user.level, user.get_stat_no_drops(.atk), power, .{ .crit = true }, .{ .stab = false, .type = 0 });
+                const crit_p_dead = crit.p_dead();
+                if (no_crit_p_dead > 0.0) {
+                    assert(crit_p_dead > 0.0);
+                    const p_dead = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;
+                    outcomes.appendAssumeCapacity(.{ .p = p_dead, .v = self.apply_outcome(move_target, no_crit.dead()) });
 
-            if (crit_p_dead < 1.0) {
-                outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, crit) });
-            }
-            outcomes.appendAssumeCapacity(.{ .p = 1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, no_crit) });
-        } else {
-            outcomes.appendAssumeCapacity(.{ .p = 23.0 / 24.0, .v = self.apply_outcome(move_target, no_crit) });
+                    if (crit_p_dead < 1.0) {
+                        outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, crit) });
+                    }
+                    outcomes.appendAssumeCapacity(.{ .p = 1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, no_crit) });
+                } else {
+                    outcomes.appendAssumeCapacity(.{ .p = 23.0 / 24.0, .v = self.apply_outcome(move_target, no_crit) });
 
-            if (crit_p_dead == 0.0 or crit_p_dead == 1.0) {
-                outcomes.appendAssumeCapacity(.{ .p = 1.0 / 24.0, .v = self.apply_outcome(move_target, crit) });
-            } else {
-                outcomes.appendAssumeCapacity(.{ .p = crit_p_dead / 24.0, .v = self.apply_outcome(move_target, crit.dead()) });
-                outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, crit) });
-            }
+                    if (crit_p_dead == 0.0 or crit_p_dead == 1.0) {
+                        outcomes.appendAssumeCapacity(.{ .p = 1.0 / 24.0, .v = self.apply_outcome(move_target, crit) });
+                    } else {
+                        outcomes.appendAssumeCapacity(.{ .p = crit_p_dead / 24.0, .v = self.apply_outcome(move_target, crit.dead()) });
+                        outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, crit) });
+                    }
+                }
+            },
+            .stat_modification => |stat_modification| {
+                const new_target = target.receive_stat_modification(stat_modification);
+                outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = self.apply_outcome(move_target, new_target) });
+            },
         }
+
         return outcomes.slice.asConst();
     }
 
-    pub fn num_outcomes(self: Field, move_user: u1, move: Move) !usize {
-        const user = self.pokes[move_user];
-        const target = self.pokes[1 - move_user];
-        var no_crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = false }, .{ .stab = false, .type = 0 });
-        const no_crit_p_dead = no_crit.p_dead();
-        if (no_crit_p_dead == 1.0) return 1;
-        var crit = try target.receive_attack(user.level, user.atk, move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
-        const crit_p_dead = crit.p_dead();
-        return if (crit_p_dead == 0.0 or crit_p_dead == 1.0) 2 else 3;
-    }
+    // pub fn num_outcomes(self: Field, move_user: u1, move: []MoveEffect) !usize {
+    //     const user = self.pokes[move_user];
+    //     const target = self.pokes[1 - move_user];
+    //     var no_crit = try target.receive_attack(user.level, user.get_stat(.atk), move.power, .{ .crit = false }, .{ .stab = false, .type = 0 });
+    //     const no_crit_p_dead = no_crit.p_dead();
+    //     if (no_crit_p_dead == 1.0) return 1;
+    //     var crit = try target.receive_attack(user.level, user.get_stat(.atk), move.power, .{ .crit = true }, .{ .stab = false, .type = 0 });
+    //     const crit_p_dead = crit.p_dead();
+    //     return if (crit_p_dead == 0.0 or crit_p_dead == 1.0) 2 else 3;
+    // }
 
     pub fn winner(self: Field) ?u1 {
         if (self.pokes[1].max_remaining_hp == 0) {
@@ -237,23 +266,56 @@ pub const Field = struct {
     }
 };
 
+pub const StatModifier = enum(i4) {
+    TOO_HIGH = 7,
+    TOO_LOW = -7,
+    TOO_TOO_LOW = -8,
+    _,
+
+    pub fn multiplier(mod: StatModifier) f32 {
+        switch (mod) {
+            .TOO_HIGH, .TOO_LOW, .TOO_TOO_LOW => unreachable,
+            else => {},
+        }
+        return if (mod.int() < 0) 2.0 / (2.0 - as_f32(mod.int())) else (2.0 + as_f32(mod.int())) / 2.0;
+    }
+
+    pub fn add(mod: StatModifier, b: StatModifier) StatModifier {
+        const output = mod.int() +| b.int();
+
+        return @enumFromInt(std.math.clamp(output, -6, 6));
+    }
+
+    fn int(mod: StatModifier) i4 {
+        return @intFromEnum(mod);
+    }
+};
+
+pub const StatModification = struct {
+    stat: Stat,
+    modifier: StatModifier,
+};
+
 pub const Pokemon = struct {
     max_remaining_hp: u16,
     min_remaining_hp: u16,
     max_hp: u16,
     atk: u16,
+    atk_boosts: StatModifier = @enumFromInt(0),
     def: u16,
+    def_boosts: StatModifier = @enumFromInt(0),
     spe: u16,
     level: u8,
-    denominator: u32 = 1,
+    denominator: u64 = 1,
     attack_history: AttackHistory,
 
     pub fn init(hp: u16, atk: u16, def: u16, spe: u16, level: u8) Pokemon {
         return .{ .max_remaining_hp = hp, .min_remaining_hp = hp, .max_hp = hp, .atk = atk, .def = def, .spe = spe, .level = level, .attack_history = AttackHistory.empty };
     }
 
-    pub fn receive_attack(self: Pokemon, level: u8, a: u16, power: u16, base_ctx: BaseDamageContext, attack_ctx: AttackContext) !Pokemon {
-        const base = base_damage(as_f32(level), as_f32(power), as_f32(a), as_f32(self.def)).apply(base_ctx);
+    pub fn receive_attack(self: Pokemon, level: u8, a: f32, power: u16, base_ctx: BaseDamageContext, attack_ctx: AttackContext) !Pokemon {
+        const def = if (base_ctx.crit) self.get_stat_no_boosts(.def) else self.get_stat(.def);
+        const base = base_damage(as_f32(level), as_f32(power), a, def).apply(base_ctx);
         const new_max_remaining_hp = self.max_remaining_hp -| base.min_damage(attack_ctx).as(u16);
 
         // if pokemon is guaranteed to die,
@@ -272,7 +334,45 @@ pub const Pokemon = struct {
         return new;
     }
 
-    // can't be called twice on the same Pokemon, otherwise the assertion will trip.
+    pub fn receive_stat_modification(self: Pokemon, stat_modification: StatModification) Pokemon {
+        var new = self;
+        const boost = switch (stat_modification.stat) {
+            .atk => &new.atk_boosts,
+            .def => &new.def_boosts,
+            else => unreachable,
+        };
+        boost.* = boost.add(stat_modification.modifier);
+        return new;
+    }
+
+    pub fn get_stat(self: Pokemon, comptime stat: Stat) f32 {
+        return switch (stat) {
+            .atk => PokeInt.init(self.atk).mul(self.atk_boosts.multiplier()).x,
+            .def => PokeInt.init(self.def).mul(self.def_boosts.multiplier()).x,
+            .spe => as_f32(self.spe),
+            else => unreachable,
+        };
+    }
+
+    pub fn get_stat_no_drops(self: Pokemon, comptime stat: Stat) f32 {
+        return switch (stat) {
+            .atk => PokeInt.init(self.atk).mul(@max(self.atk_boosts.multiplier(), 1.0)).x,
+            .def => PokeInt.init(self.def).mul(@max(self.def_boosts.multiplier(), 1.0)).x,
+            .spe => as_f32(self.spe),
+            else => unreachable,
+        };
+    }
+
+    pub fn get_stat_no_boosts(self: Pokemon, comptime stat: Stat) f32 {
+        return switch (stat) {
+            .atk => PokeInt.init(self.atk).mul(@min(self.atk_boosts.multiplier(), 1.0)).x,
+            .def => PokeInt.init(self.def).mul(@min(self.def_boosts.multiplier(), 1.0)).x,
+            .spe => as_f32(self.spe),
+            else => unreachable,
+        };
+    }
+
+    // if this is called twice on the same pokemon, the result will be @floor of what it was the first time.
     pub fn p_dead(self: *Pokemon) f64 {
         if (self.min_remaining_hp > 0) return 0.0;
         if (self.max_remaining_hp == 0) return 1.0;
@@ -315,7 +415,7 @@ pub const Pokemon = struct {
         const next_denominator: Den = @intCast(total_denominator -% total_dead);
         const previously_dead = total_denominator -% self.denominator;
         const newly_dead = total_dead - previously_dead;
-        assert(newly_dead != 0); // if this trips, you called the function twice on the same Pokemon.
+        assert(newly_dead != 0);
         const result: f64 = @as(f64, @floatFromInt(newly_dead)) / @as(f64, @floatFromInt(self.denominator));
         self.denominator = next_denominator;
         for (dist, 1..) |p, new_min_remaining_hp| {
@@ -380,7 +480,7 @@ pub const Pokemon = struct {
 
 pub const AttackHistory = struct {
     len: u16,
-    data: [7]Attack,
+    data: [15]Attack,
 
     pub const empty: AttackHistory = .{ .len = 0, .data = undefined };
 
@@ -389,7 +489,7 @@ pub const AttackHistory = struct {
     }
 
     pub fn add(self: *AttackHistory, attack: Attack) !void {
-        if (self.len >= 7) {
+        if (self.len >= self.data.len) {
             return error.TooManyAttacks;
         }
         self.data[self.len] = attack;
@@ -589,13 +689,13 @@ test "lvl 5 Bulbasaur Charmander Nocrit" {
     var charmander_wins: f64 = 0.0;
     var p_remaining: f64 = 1.0;
     while (true) {
-        bulbasaur = try bulbasaur.receive_attack(charmander.level, charmander.atk, 40, .{}, .{ .stab = false, .type = 0 });
+        bulbasaur = try bulbasaur.receive_attack(charmander.level, charmander.get_stat(.atk), 40, .{}, .{ .stab = false, .type = 0 });
         if (bulbasaur.min_remaining_hp == 0) {
             charmander_wins += p_remaining * bulbasaur.p_dead();
             p_remaining = 1.0 - (bulbasaur_wins + charmander_wins);
         }
         if (bulbasaur.max_remaining_hp == 0) break;
-        charmander = try charmander.receive_attack(bulbasaur.level, bulbasaur.atk, 40, .{}, .{ .stab = false, .type = 0 });
+        charmander = try charmander.receive_attack(bulbasaur.level, bulbasaur.get_stat(.atk), 40, .{}, .{ .stab = false, .type = 0 });
         if (charmander.min_remaining_hp == 0) {
             bulbasaur_wins += p_remaining * charmander.p_dead();
             p_remaining = 1.0 - (bulbasaur_wins + charmander_wins);
