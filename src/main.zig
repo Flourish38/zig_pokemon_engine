@@ -1,6 +1,7 @@
 const std = @import("std");
 const poke = @import("zig_pokemon_engine");
-const Pokemon = poke.Pokemon;
+const Pokemon = poke.pokemon.Pokemon;
+const MoveEffect = poke.common.MoveEffect;
 
 var prng = std.Random.DefaultPrng.init(0);
 var rng = prng.random();
@@ -21,9 +22,9 @@ pub fn main() !void {
     const bulbasaur = Pokemon.init(21, 11, 11, 11, 5);
     const charmander = Pokemon.init(20, 11, 10, 13, 5);
 
-    const tackle: poke.MoveEffect = .{ .power = 40 };
+    const tackle: MoveEffect = .{ .power = 40 };
     // const scratch: poke.MoveEffect = .{ .power = 40 };
-    const growl: poke.MoveEffect = .{ .stat_modification = .{ .stat = .atk, .modifier = @enumFromInt(-1) } };
+    const growl: MoveEffect = .{ .stat_modification = .{ .stat = .atk, .modifier = @enumFromInt(-1) } };
 
     var fields = try poke.Fields.init(alloc, .{ .pokes = .{ bulbasaur, charmander } });
     defer fields.deinit(alloc);
