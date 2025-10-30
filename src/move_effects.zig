@@ -4,6 +4,14 @@ const as_f32 = common.as_f32;
 const PokeInt = common.PokeInt;
 const PokeInt16 = common.PokeInt16;
 
+pub const MoveEffect = union(enum) {
+    // typ: Type,
+    // category: Category,
+    // accuracy: u8,
+    power: u16,
+    stat_modification: common.Stat.Modification,
+};
+
 pub const AttackHistory = struct {
     len: u16,
     data: [15]Attack,
@@ -92,16 +100,17 @@ pub const BaseDamageContext = struct {
         }
         return result;
     }
+
+    pub fn formula(self: BaseDamageContext, level: f32, power: f32, a: f32, d: f32) PokeInt {
+        const numerator = PokeInt.init(level * 0.4 + 2.0).mul(power * a / d);
+        // addition my detested
+        const base = PokeInt.init(numerator.x / 50 + 2.0);
+        return self.apply(base);
+    }
 };
 
-pub fn base_damage(level: f32, power: f32, a: f32, d: f32) PokeInt {
-    const numerator = PokeInt.init(level * 0.4 + 2).mul(power * a / d);
-    // addition my detested
-    return PokeInt.init(numerator.x / 50 + 2);
-}
-
 fn full_attack(level: f32, power: f32, a: f32, d: f32, base_ctx: BaseDamageContext, atk_ctx: AttackContext) PokeInt16 {
-    return atk_ctx.apply(base_ctx.apply(base_damage(level, power, a, d)).distribute());
+    return atk_ctx.apply(base_ctx.formula(level, power, a, d).distribute());
 }
 
 fn test_attack(
@@ -151,7 +160,7 @@ test "attack printing" {
             return std.Io.Writer.Error.WriteFailed;
         }
     };
-    var buf: [81]u8 = .{0} ** 81;
+    var buf: [81]u8 = @splat(0);
     var w: std.Io.Writer = .{ .buffer = &buf, .vtable = &.{ .drain = &whatever.test_drain } };
     // reuse attack from "abomasnow default showdown", this prints `.{ 127, 129, 130, 132, 133, 135, 136, 138, 139, 141, 142, 144, 145, 147, 148, 150 }`
     const abomasnow_default_showdown = full_attack(100, 110, 220, 206, .{}, .{ .stab = true, .type = 0 });

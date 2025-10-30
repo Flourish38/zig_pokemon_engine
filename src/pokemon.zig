@@ -1,39 +1,51 @@
 const std = @import("std");
 const common = @import("common.zig");
-const moves = @import("moves.zig");
+const move_effects = @import("move_effects.zig");
 const assert = std.debug.assert;
 const as_f32 = common.as_f32;
 const PokeInt = common.PokeInt;
 const Color = std.Io.tty.Color;
+const Stat = common.Stat;
 
 pub const Pokemon = struct {
-    max_remaining_hp: u16,
-    min_remaining_hp: u16,
     max_hp: u16,
-    atk: u16,
-    atk_boosts: common.StatModifier = @enumFromInt(0),
-    def: u16,
-    def_boosts: common.StatModifier = @enumFromInt(0),
-    spe: u16,
+    atk: PokeInt,
+    def: PokeInt,
+    spe: PokeInt,
     level: u8,
-    denominator: u64 = 1,
-    attack_history: moves.AttackHistory = moves.AttackHistory.empty,
+    moves: [4]?move_effects.MoveEffect,
 
-    pub fn init(hp: u16, atk: u16, def: u16, spe: u16, level: u8) Pokemon {
+    pub fn init(hp: u16, atk: u16, def: u16, spe: u16, level: u8, moves: [4]?move_effects.MoveEffect) Pokemon {
         return .{
-            .max_remaining_hp = hp,
-            .min_remaining_hp = hp,
             .max_hp = hp,
-            .atk = atk,
-            .def = def,
-            .spe = spe,
+            .atk = .init(atk),
+            .def = .init(def),
+            .spe = .init(spe),
             .level = level,
+            .moves = moves,
         };
     }
 
-    pub fn receive_attack(self: Pokemon, level: u8, a: f32, power: u16, base_ctx: moves.BaseDamageContext, attack_ctx: moves.AttackContext) !Pokemon {
+    pub fn instantiate(self: *const Pokemon) Status {
+        return .{ .max_remaining_hp = self.max_hp, .min_remaining_hp = self.max_hp, .base = self };
+    }
+};
+
+pub const Status = struct {
+    max_remaining_hp: u16,
+    min_remaining_hp: u16,
+    base: *const Pokemon,
+    modifiers: struct {
+        atk: Stat.Modifier = @enumFromInt(0),
+        def: Stat.Modifier = @enumFromInt(0),
+        spe: Stat.Modifier = @enumFromInt(0),
+    } = .{},
+    denominator: u64 = 1,
+    attack_history: move_effects.AttackHistory = move_effects.AttackHistory.empty,
+
+    pub fn receive_attack(self: Status, level: u8, a: f32, power: u16, base_ctx: move_effects.BaseDamageContext, attack_ctx: move_effects.AttackContext) !Status {
         const def = if (base_ctx.crit) self.get_stat_no_boosts(.def) else self.get_stat(.def);
-        const base = base_ctx.apply(moves.base_damage(as_f32(level), as_f32(power), a, def));
+        const base = base_ctx.formula(as_f32(level), as_f32(power), a, def);
         const new_max_remaining_hp = self.max_remaining_hp -| attack_ctx.min_damage(base).as(u16);
 
         // if pokemon is guaranteed to die,
@@ -50,46 +62,37 @@ pub const Pokemon = struct {
         return new;
     }
 
-    pub fn receive_stat_modification(self: Pokemon, stat_modification: common.StatModification) Pokemon {
+    pub fn receive_stat_modification(self: Status, stat_modification: Stat.Modification) Status {
         var new = self;
-        const boost = switch (stat_modification.stat) {
-            .atk => &new.atk_boosts,
-            .def => &new.def_boosts,
+        const modifier: *Stat.Modifier = switch (stat_modification.stat) {
+            .atk => &new.modifiers.atk,
+            .def => &new.modifiers.def,
             else => unreachable,
         };
-        boost.* = boost.add(stat_modification.modifier);
+        modifier.* = modifier.add(stat_modification.modifier);
         return new;
     }
 
-    pub fn get_stat(self: Pokemon, comptime stat: common.Stat) f32 {
-        return switch (stat) {
-            .atk => PokeInt.init(self.atk).mul(self.atk_boosts.multiplier()).x,
-            .def => PokeInt.init(self.def).mul(self.def_boosts.multiplier()).x,
-            .spe => as_f32(self.spe),
-            else => unreachable,
-        };
+    pub fn get_stat(self: Status, comptime stat: common.Stat) f32 {
+        const base_stat: PokeInt = @field(self.base, @tagName(stat));
+        const multiplier: f32 = @field(self.modifiers, @tagName(stat)).multiplier();
+        return base_stat.mul(multiplier).x;
     }
 
-    pub fn get_stat_no_drops(self: Pokemon, comptime stat: common.Stat) f32 {
-        return switch (stat) {
-            .atk => PokeInt.init(self.atk).mul(@max(self.atk_boosts.multiplier(), 1.0)).x,
-            .def => PokeInt.init(self.def).mul(@max(self.def_boosts.multiplier(), 1.0)).x,
-            .spe => as_f32(self.spe),
-            else => unreachable,
-        };
+    pub fn get_stat_no_drops(self: Status, comptime stat: common.Stat) f32 {
+        const base_stat: PokeInt = @field(self.base, @tagName(stat));
+        const multiplier: f32 = @field(self.modifiers, @tagName(stat)).multiplier();
+        return base_stat.mul(@max(1.0, multiplier)).x;
     }
 
-    pub fn get_stat_no_boosts(self: Pokemon, comptime stat: common.Stat) f32 {
-        return switch (stat) {
-            .atk => PokeInt.init(self.atk).mul(@min(self.atk_boosts.multiplier(), 1.0)).x,
-            .def => PokeInt.init(self.def).mul(@min(self.def_boosts.multiplier(), 1.0)).x,
-            .spe => as_f32(self.spe),
-            else => unreachable,
-        };
+    pub fn get_stat_no_boosts(self: Status, comptime stat: common.Stat) f32 {
+        const base_stat: PokeInt = @field(self.base, @tagName(stat));
+        const multiplier: f32 = @field(self.modifiers, @tagName(stat)).multiplier();
+        return base_stat.mul(@min(1.0, multiplier)).x;
     }
 
     // if this is called twice on the same pokemon, the result will be @floor of what it was the first time.
-    pub fn p_dead(self: *Pokemon) f64 {
+    pub fn p_dead(self: *Status) f64 {
         if (self.min_remaining_hp > 0) return 0.0;
         if (self.max_remaining_hp == 0) return 1.0;
         // P(dead) between 0 and 1, must be computed
@@ -143,7 +146,7 @@ pub const Pokemon = struct {
         return result;
     }
 
-    pub fn dead(self: Pokemon) Pokemon {
+    pub fn dead(self: Status) Status {
         var new = self;
         new.min_remaining_hp = 0;
         new.max_remaining_hp = 0;
@@ -184,10 +187,10 @@ pub const Pokemon = struct {
         }
     };
 
-    pub fn healthbar(self: Pokemon) Healthbar {
+    pub fn healthbar(self: Status) Healthbar {
         const full_bar = PokeInt.init(48);
-        const min_ratio = as_f32(self.min_remaining_hp) / as_f32(self.max_hp);
-        const max_ratio = as_f32(self.max_remaining_hp) / as_f32(self.max_hp);
+        const min_ratio = as_f32(self.min_remaining_hp) / as_f32(self.base.max_hp);
+        const max_ratio = as_f32(self.max_remaining_hp) / as_f32(self.base.max_hp);
         const always = if (self.min_remaining_hp == 0) 0 else @max(full_bar.mul(min_ratio).as(u8), 1);
         const sometimes = if (self.max_remaining_hp == 0) 0 else @max(full_bar.mul(max_ratio).as(u8), 1) - always;
         return .{ .always = always, .sometimes = sometimes };
@@ -195,8 +198,8 @@ pub const Pokemon = struct {
 };
 
 test "lvl 5 Bulbasaur Charmander Nocrit" {
-    var bulbasaur = Pokemon.init(21, 11, 11, 11, 5);
-    var charmander = Pokemon.init(20, 11, 10, 13, 5);
+    var bulbasaur = Status.init(21, 11, 11, 11, 5);
+    var charmander = Status.init(20, 11, 10, 13, 5);
 
     var bulbasaur_wins: f64 = 0.0;
     var charmander_wins: f64 = 0.0;

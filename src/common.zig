@@ -57,44 +57,36 @@ pub const Stat = enum {
     spa,
     spd,
     spe,
-};
 
-pub const StatModifier = enum(i4) {
-    TOO_HIGH = 7,
-    TOO_LOW = -7,
-    TOO_TOO_LOW = -8,
-    _,
+    pub const Modifier = enum(i4) {
+        TOO_HIGH = 7,
+        TOO_LOW = -7,
+        TOO_TOO_LOW = -8,
+        _,
 
-    pub fn multiplier(mod: StatModifier) f32 {
-        switch (mod) {
-            .TOO_HIGH, .TOO_LOW, .TOO_TOO_LOW => unreachable,
-            else => {},
+        pub fn multiplier(mod: Modifier) f32 {
+            switch (mod) {
+                .TOO_HIGH, .TOO_LOW, .TOO_TOO_LOW => unreachable,
+                else => {},
+            }
+            return if (mod.int() < 0) 2.0 / (2.0 - as_f32(mod.int())) else (2.0 + as_f32(mod.int())) / 2.0;
         }
-        return if (mod.int() < 0) 2.0 / (2.0 - as_f32(mod.int())) else (2.0 + as_f32(mod.int())) / 2.0;
-    }
 
-    pub fn add(mod: StatModifier, b: StatModifier) StatModifier {
-        const output = mod.int() +| b.int();
+        pub fn add(mod: Modifier, b: Modifier) Modifier {
+            const output = mod.int() +| b.int();
 
-        return @enumFromInt(std.math.clamp(output, -6, 6));
-    }
+            return @enumFromInt(std.math.clamp(output, -6, 6));
+        }
 
-    fn int(mod: StatModifier) i4 {
-        return @intFromEnum(mod);
-    }
-};
+        fn int(mod: Modifier) i4 {
+            return @intFromEnum(mod);
+        }
+    };
 
-pub const StatModification = struct {
-    stat: Stat,
-    modifier: StatModifier,
-};
-
-pub const MoveEffect = union(enum) {
-    // typ: Type,
-    // category: Category,
-    // accuracy: u8,
-    power: u16,
-    stat_modification: StatModification,
+    pub const Modification = struct {
+        stat: Stat,
+        modifier: Modifier,
+    };
 };
 
 pub const PokeInt16 = struct {

@@ -1,25 +1,25 @@
 const std = @import("std");
 pub const pokemon = @import("pokemon.zig");
 pub const common = @import("common.zig");
-pub const moves = @import("moves.zig");
-const Pokemon = pokemon.Pokemon;
+pub const move_effects = @import("move_effects.zig");
+const Status = pokemon.Status;
 const MoveEffect = common.MoveEffect;
 const MultiSlice = @import("multi_slice.zig").MultiSlice;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const CacheSet = common.CacheSet;
 
-pub const Fields = struct {
+pub const Battle = struct {
     const Entry = struct {
         p: f64,
         v: Field,
     };
     const D = MultiSlice(Entry);
-    const Index = CacheSet(Field, u32).Index;
+    const FieldIndex = CacheSet(Field, u32).Index;
 
     const GameTreeNode = struct {
         parent: u32,
-        field: Index,
+        field: FieldIndex,
         p: f64,
     };
 
@@ -27,16 +27,16 @@ pub const Fields = struct {
     fields: CacheSet(Field, u32),
     unprocessed: std.ArrayList(u32),
 
-    pub fn init(alloc: Allocator, field: Field) !Fields {
+    pub fn init(alloc: Allocator, pokes: *const [2]pokemon.Pokemon) !Battle {
         const fields = CacheSet(Field, u32).empty;
         const game_tree = std.MultiArrayList(GameTreeNode).empty;
         const unprocessed = std.ArrayList(u32).empty;
-        var result = Fields{ .fields = fields, .unprocessed = unprocessed, .game_tree = game_tree };
-        try result.add_node(alloc, 0, 1.0, field);
+        var result = Battle{ .fields = fields, .unprocessed = unprocessed, .game_tree = game_tree };
+        try result.add_node(alloc, 0, 1.0, .{ .pokes = .{ pokes[0].instantiate(), pokes[1].instantiate() } });
         return result;
     }
 
-    fn add_node(self: *Fields, alloc: Allocator, parent: u32, p: f64, field: Field) !void {
+    fn add_node(self: *Battle, alloc: Allocator, parent: u32, p: f64, field: Field) !void {
         const initial_count = self.fields.count();
         const index = try self.fields.add(alloc, field);
         errdefer self.fields.undo(initial_count);
@@ -48,7 +48,7 @@ pub const Fields = struct {
         }
     }
 
-    pub fn resolve_turn(self: *Fields, alloc: Allocator, i: u32, actions: [2]MoveEffect) !void {
+    pub fn resolve_turn(self: *Battle, alloc: Allocator, i: u32, actions: [2]u2) !void {
         // undo in case of error
         const initial_count = self.fields.count();
         const initial_game_tree_len = self.game_tree.len;
@@ -57,8 +57,8 @@ pub const Fields = struct {
 
         const node = self.game_tree.get(i);
         const field = self.fields.get(node.field);
-        if (field.pokes[1].spe == field.pokes[0].spe) return error.SpeedTie;
-        const goes_first: u1 = if (field.pokes[0].spe > field.pokes[1].spe) 0 else 1;
+        if (field.pokes[1].get_stat(.spe) == field.pokes[0].get_stat(.spe)) return error.SpeedTie;
+        const goes_first: u1 = if (field.pokes[0].get_stat(.spe) > field.pokes[1].get_stat(.spe)) 0 else 1;
 
         var first_buf: D.Array(3) = undefined;
         const first_outcomes = try field.possible_outcomes(goes_first, actions[goes_first], first_buf.slice());
@@ -76,7 +76,7 @@ pub const Fields = struct {
         }
     }
 
-    fn undo(self: *Fields, target_game_tree_len: usize) void {
+    fn undo(self: *Battle, target_game_tree_len: usize) void {
         while (self.game_tree.len > target_game_tree_len) {
             _ = self.game_tree.pop();
             if (common.last(self.unprocessed.items) == self.game_tree.len) {
@@ -85,7 +85,7 @@ pub const Fields = struct {
         }
     }
 
-    pub fn p_win(self: Fields, winner: u1) f64 {
+    pub fn p_win(self: Battle, winner: u1) f64 {
         var p: f64 = 0.0;
         const slice = self.game_tree.slice();
         for (slice.items(.field), 0..) |index, i| {
@@ -98,14 +98,14 @@ pub const Fields = struct {
         return p;
     }
 
-    pub fn deinit(self: *Fields, alloc: Allocator) void {
+    pub fn deinit(self: *Battle, alloc: Allocator) void {
         self.unprocessed.deinit(alloc);
         self.game_tree.deinit(alloc);
         self.fields.deinit(alloc);
     }
 
     const Formatter = struct {
-        fields: *const Fields,
+        fields: *const Battle,
         i: u32,
 
         pub fn format(f: Formatter, writer: *std.Io.Writer) !void {
@@ -117,13 +117,13 @@ pub const Fields = struct {
             }
 
             for (field.pokes) |p| {
-                try writer.print("{}-{} / {}\t{f}\n", .{ p.min_remaining_hp, p.max_remaining_hp, p.max_hp, p.healthbar() });
+                try writer.print("{}-{} / {}\t{f}\n", .{ p.min_remaining_hp, p.max_remaining_hp, p.base.max_hp, p.healthbar() });
             }
             try writer.print("{d}:\t{d}\n", .{ f.i, node.p });
         }
     };
 
-    pub fn formatter(self: *const Fields, i: u32) Formatter {
+    pub fn formatter(self: *const Battle, i: u32) Formatter {
         return .{ .fields = self, .i = i };
     }
 };
@@ -137,29 +137,30 @@ pub const Fields = struct {
 // };
 
 pub const Field = struct {
-    pokes: [2]Pokemon,
+    pokes: [2]Status,
 
-    fn apply_outcome(self: Field, target: u1, new: Pokemon) Field {
+    fn apply_outcome(self: Field, target: u1, new: Status) Field {
         var result = self;
         result.pokes[target] = new;
         return result;
     }
 
-    pub fn possible_outcomes(self: Field, move_user: u1, move: common.MoveEffect, buf: Fields.D) !Fields.D.Const {
+    pub fn possible_outcomes(self: Field, move_user: u1, move_idx: u2, buf: Battle.D) !Battle.D.Const {
         var outcomes = buf.list();
         errdefer assert(outcomes.slice.len == 0); // buffer is unmodified in the case of an error
         const move_target = 1 - move_user;
         const user = self.pokes[move_user];
+        const move = user.base.moves[move_idx].?;
         const target = self.pokes[move_target];
         switch (move) {
             .power => |power| {
-                var no_crit = try target.receive_attack(user.level, user.get_stat(.atk), power, .{ .crit = false }, .{ .stab = false, .type = 0 });
+                var no_crit = try target.receive_attack(user.base.level, user.get_stat(.atk), power, .{ .crit = false }, .{ .stab = false, .type = 0 });
                 const no_crit_p_dead = no_crit.p_dead();
                 if (no_crit_p_dead == 1.0) {
                     outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = self.apply_outcome(move_target, no_crit) });
                     return outcomes.slice.asConst();
                 }
-                var crit = try target.receive_attack(user.level, user.get_stat_no_drops(.atk), power, .{ .crit = true }, .{ .stab = false, .type = 0 });
+                var crit = try target.receive_attack(user.base.level, user.get_stat_no_drops(.atk), power, .{ .crit = true }, .{ .stab = false, .type = 0 });
                 const crit_p_dead = crit.p_dead();
                 if (no_crit_p_dead > 0.0) {
                     assert(crit_p_dead > 0.0);

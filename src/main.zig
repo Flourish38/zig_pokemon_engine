@@ -1,7 +1,7 @@
 const std = @import("std");
 const poke = @import("zig_pokemon_engine");
 const Pokemon = poke.pokemon.Pokemon;
-const MoveEffect = poke.common.MoveEffect;
+const MoveEffect = poke.move_effects.MoveEffect;
 
 var prng = std.Random.DefaultPrng.init(0);
 var rng = prng.random();
@@ -19,18 +19,20 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     defer _ = gpa.deinit();
 
-    const bulbasaur = Pokemon.init(21, 11, 11, 11, 5);
-    const charmander = Pokemon.init(20, 11, 10, 13, 5);
-
     const tackle: MoveEffect = .{ .power = 40 };
     // const scratch: poke.MoveEffect = .{ .power = 40 };
     const growl: MoveEffect = .{ .stat_modification = .{ .stat = .atk, .modifier = @enumFromInt(-1) } };
 
-    var fields = try poke.Fields.init(alloc, .{ .pokes = .{ bulbasaur, charmander } });
+    const bulbasaur = Pokemon.init(21, 11, 11, 11, 5, .{ tackle, null, null, null });
+    const charmander = Pokemon.init(20, 11, 10, 13, 5, .{ growl, null, null, null });
+
+    const pokes: [2]Pokemon = .{ bulbasaur, charmander };
+
+    var fields = try poke.Battle.init(alloc, &pokes);
     defer fields.deinit(alloc);
 
     while (fields.unprocessed.pop()) |i| {
-        try fields.resolve_turn(alloc, i, .{ tackle, growl });
+        try fields.resolve_turn(alloc, i, .{ 0, 0 });
     }
 
     var max_p: f64 = 0.0;
