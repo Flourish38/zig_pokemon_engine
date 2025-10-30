@@ -4,12 +4,17 @@ const as_f32 = common.as_f32;
 const PokeInt = common.PokeInt;
 const PokeInt16 = common.PokeInt16;
 
-pub const MoveEffect = union(enum) {
-    // typ: Type,
-    // category: Category,
-    // accuracy: u8,
-    power: u16,
-    stat_modification: common.Stat.Modification,
+pub const Move = struct {
+    pp: u8,
+    effect: Effect,
+
+    pub const Effect = union(enum) {
+        // typ: Type,
+        // category: Category,
+        // accuracy: u8,
+        power: u16,
+        stat_modification: common.Stat.Modification,
+    };
 };
 
 pub const AttackHistory = struct {

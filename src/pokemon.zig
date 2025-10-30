@@ -4,6 +4,7 @@ const move_effects = @import("move_effects.zig");
 const assert = std.debug.assert;
 const as_f32 = common.as_f32;
 const PokeInt = common.PokeInt;
+const Move = move_effects.Move;
 const Color = std.Io.tty.Color;
 const Stat = common.Stat;
 
@@ -13,21 +14,38 @@ pub const Pokemon = struct {
     def: PokeInt,
     spe: PokeInt,
     level: u8,
-    moves: [4]?move_effects.MoveEffect,
+    moves: [4]?Move.Effect,
+    max_pp: [4]u8,
 
-    pub fn init(hp: u16, atk: u16, def: u16, spe: u16, level: u8, moves: [4]?move_effects.MoveEffect) Pokemon {
+    pub fn init(hp: u16, atk: u16, def: u16, spe: u16, level: u8, moves: [4]?Move) Pokemon {
+        assert(hp > 0);
+        assert(level > 0 and level <= 100);
+        var saw_null_move = false;
+        var effects: [4]?Move.Effect = @splat(null);
+        var max_pp: [4]u8 = undefined;
+        for (moves, 0..) |m, i| {
+            if (m) |move| {
+                assert(!saw_null_move);
+                effects[i] = move.effect;
+                max_pp[i] = move.pp;
+            } else {
+                saw_null_move = true;
+            }
+        }
+
         return .{
             .max_hp = hp,
             .atk = .init(atk),
             .def = .init(def),
             .spe = .init(spe),
             .level = level,
-            .moves = moves,
+            .moves = effects,
+            .max_pp = max_pp,
         };
     }
 
     pub fn instantiate(self: *const Pokemon) Status {
-        return .{ .max_remaining_hp = self.max_hp, .min_remaining_hp = self.max_hp, .base = self };
+        return .{ .max_remaining_hp = self.max_hp, .min_remaining_hp = self.max_hp, .base = self, .pp = self.max_pp };
     }
 };
 
@@ -35,6 +53,7 @@ pub const Status = struct {
     max_remaining_hp: u16,
     min_remaining_hp: u16,
     base: *const Pokemon,
+    pp: [4]u8,
     modifiers: struct {
         atk: Stat.Modifier = @enumFromInt(0),
         def: Stat.Modifier = @enumFromInt(0),

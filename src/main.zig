@@ -1,7 +1,8 @@
 const std = @import("std");
 const poke = @import("zig_pokemon_engine");
 const Pokemon = poke.pokemon.Pokemon;
-const MoveEffect = poke.move_effects.MoveEffect;
+const Move = poke.move_effects.Move;
+const assert = std.debug.assert;
 
 var prng = std.Random.DefaultPrng.init(0);
 var rng = prng.random();
@@ -17,30 +18,30 @@ pub fn print_slice(slice: []u32) void {
 pub fn main() !void {
     var gpa: std.heap.GeneralPurposeAllocator(.{}) = .init;
     const alloc = gpa.allocator();
-    defer _ = gpa.deinit();
+    defer assert(gpa.deinit() == .ok);
 
-    const tackle: MoveEffect = .{ .power = 40 };
+    const tackle: Move = .{ .pp = 35, .effect = .{ .power = 40 } };
     // const scratch: poke.MoveEffect = .{ .power = 40 };
-    const growl: MoveEffect = .{ .stat_modification = .{ .stat = .atk, .modifier = @enumFromInt(-1) } };
+    const growl: Move = .{ .pp = 40, .effect = .{ .stat_modification = .{ .stat = .atk, .modifier = @enumFromInt(-1) } } };
 
     const bulbasaur = Pokemon.init(21, 11, 11, 11, 5, .{ tackle, null, null, null });
     const charmander = Pokemon.init(20, 11, 10, 13, 5, .{ growl, null, null, null });
 
     const pokes: [2]Pokemon = .{ bulbasaur, charmander };
 
-    var fields = try poke.Battle.init(alloc, &pokes);
-    defer fields.deinit(alloc);
+    var battle = try poke.Battle.init(alloc, &pokes);
+    defer battle.deinit();
 
-    while (fields.unprocessed.pop()) |i| {
-        try fields.resolve_turn(alloc, i, .{ 0, 0 });
+    while (battle.unprocessed.pop()) |i| {
+        try battle.resolve_turn(i, .{ 0, 0 });
     }
 
     var max_p: f64 = 0.0;
     var max_idx: u32 = 0;
 
-    const gt_slice = fields.game_tree.slice();
+    const gt_slice = battle.game_tree.slice();
     for (gt_slice.items(.field), gt_slice.items(.p), 0..) |index, p, i| {
-        const field = fields.fields.get(index);
+        const field = battle.fields.get(index);
         if (p > max_p) {
             if (field.winner()) |_| {
                 max_p = p;
@@ -49,9 +50,9 @@ pub fn main() !void {
         }
     }
 
-    std.debug.print("{f}", .{fields.formatter(max_idx)});
+    std.debug.print("{f}", .{battle.formatter(max_idx)});
 
-    const bulbasaur_wins = fields.p_win(0);
-    const charmander_wins = fields.p_win(1);
-    std.debug.print("{d}\tBulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ fields.fields.count(), bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
+    const bulbasaur_wins = battle.p_win(0);
+    const charmander_wins = battle.p_win(1);
+    std.debug.print("{d}\tBulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ battle.fields.count(), bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
 }

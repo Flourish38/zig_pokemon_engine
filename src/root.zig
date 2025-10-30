@@ -3,7 +3,6 @@ pub const pokemon = @import("pokemon.zig");
 pub const common = @import("common.zig");
 pub const move_effects = @import("move_effects.zig");
 const Status = pokemon.Status;
-const MoveEffect = common.MoveEffect;
 const MultiSlice = @import("multi_slice.zig").MultiSlice;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -23,6 +22,7 @@ pub const Battle = struct {
         p: f64,
     };
 
+    alloc: Allocator,
     game_tree: std.MultiArrayList(GameTreeNode),
     fields: CacheSet(Field, u32),
     unprocessed: std.ArrayList(u32),
@@ -31,24 +31,24 @@ pub const Battle = struct {
         const fields = CacheSet(Field, u32).empty;
         const game_tree = std.MultiArrayList(GameTreeNode).empty;
         const unprocessed = std.ArrayList(u32).empty;
-        var result = Battle{ .fields = fields, .unprocessed = unprocessed, .game_tree = game_tree };
-        try result.add_node(alloc, 0, 1.0, .{ .pokes = .{ pokes[0].instantiate(), pokes[1].instantiate() } });
+        var result = Battle{ .alloc = alloc, .fields = fields, .unprocessed = unprocessed, .game_tree = game_tree };
+        try result.add_node(0, 1.0, .{ .pokes = .{ pokes[0].instantiate(), pokes[1].instantiate() } });
         return result;
     }
 
-    fn add_node(self: *Battle, alloc: Allocator, parent: u32, p: f64, field: Field) !void {
+    fn add_node(self: *Battle, parent: u32, p: f64, field: Field) !void {
         const initial_count = self.fields.count();
-        const index = try self.fields.add(alloc, field);
+        const index = try self.fields.add(self.alloc, field);
         errdefer self.fields.undo(initial_count);
         const i = self.game_tree.len;
-        try self.game_tree.append(alloc, .{ .parent = parent, .field = index, .p = p });
+        try self.game_tree.append(self.alloc, .{ .parent = parent, .field = index, .p = p });
         errdefer self.game_tree.len -= 1;
         if (field.winner()) |_| {} else {
-            try self.unprocessed.append(alloc, @intCast(i));
+            try self.unprocessed.append(self.alloc, @intCast(i));
         }
     }
 
-    pub fn resolve_turn(self: *Battle, alloc: Allocator, i: u32, actions: [2]u2) !void {
+    pub fn resolve_turn(self: *Battle, i: u32, actions: [2]u2) !void {
         // undo in case of error
         const initial_count = self.fields.count();
         const initial_game_tree_len = self.game_tree.len;
@@ -65,12 +65,12 @@ pub const Battle = struct {
         for (first_outcomes.items(.v), first_outcomes.items(.p)) |outcome, outcome_p| {
             const p = node.p * outcome_p;
             if (outcome.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
-                try self.add_node(alloc, i, p, outcome);
+                try self.add_node(i, p, outcome);
             } else {
                 var second_buf: D.Array(3) = undefined;
                 const second_outcomes = try outcome.possible_outcomes(1 - goes_first, actions[1 - goes_first], second_buf.slice());
                 for (second_outcomes.items(.v), second_outcomes.items(.p)) |result, result_p| {
-                    try self.add_node(alloc, i, p * result_p, result);
+                    try self.add_node(i, p * result_p, result);
                 }
             }
         }
@@ -98,10 +98,10 @@ pub const Battle = struct {
         return p;
     }
 
-    pub fn deinit(self: *Battle, alloc: Allocator) void {
-        self.unprocessed.deinit(alloc);
-        self.game_tree.deinit(alloc);
-        self.fields.deinit(alloc);
+    pub fn deinit(self: *Battle) void {
+        self.unprocessed.deinit(self.alloc);
+        self.game_tree.deinit(self.alloc);
+        self.fields.deinit(self.alloc);
     }
 
     const Formatter = struct {
@@ -145,19 +145,30 @@ pub const Field = struct {
         return result;
     }
 
+    pub fn num_actions(self: Field, actor: u1) u8 {
+        var total = 0;
+        for (self.pokes[actor].base.moves, self.pokes[actor].pp) |m, pp| {
+            if (m != null and pp > 0) total += 1;
+        }
+        assert(total > 0); // THIS IS PROBABLY WRONG BUT I WANT IT FOR NOW
+        return total;
+    }
+
     pub fn possible_outcomes(self: Field, move_user: u1, move_idx: u2, buf: Battle.D) !Battle.D.Const {
         var outcomes = buf.list();
         errdefer assert(outcomes.slice.len == 0); // buffer is unmodified in the case of an error
         const move_target = 1 - move_user;
-        const user = self.pokes[move_user];
+        var user = self.pokes[move_user];
+        user.pp[move_idx] -= 1;
+        const field = self.apply_outcome(move_user, user);
         const move = user.base.moves[move_idx].?;
-        const target = self.pokes[move_target];
+        const target = field.pokes[move_target];
         switch (move) {
             .power => |power| {
                 var no_crit = try target.receive_attack(user.base.level, user.get_stat(.atk), power, .{ .crit = false }, .{ .stab = false, .type = 0 });
                 const no_crit_p_dead = no_crit.p_dead();
                 if (no_crit_p_dead == 1.0) {
-                    outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = self.apply_outcome(move_target, no_crit) });
+                    outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = field.apply_outcome(move_target, no_crit) });
                     return outcomes.slice.asConst();
                 }
                 var crit = try target.receive_attack(user.base.level, user.get_stat_no_drops(.atk), power, .{ .crit = true }, .{ .stab = false, .type = 0 });
@@ -165,26 +176,26 @@ pub const Field = struct {
                 if (no_crit_p_dead > 0.0) {
                     assert(crit_p_dead > 0.0);
                     const p_dead = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;
-                    outcomes.appendAssumeCapacity(.{ .p = p_dead, .v = self.apply_outcome(move_target, no_crit.dead()) });
+                    outcomes.appendAssumeCapacity(.{ .p = p_dead, .v = field.apply_outcome(move_target, no_crit.dead()) });
 
                     if (crit_p_dead < 1.0) {
-                        outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, crit) });
+                        outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = field.apply_outcome(move_target, crit) });
                     }
-                    outcomes.appendAssumeCapacity(.{ .p = 1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, no_crit) });
+                    outcomes.appendAssumeCapacity(.{ .p = 1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0, .v = field.apply_outcome(move_target, no_crit) });
                 } else {
-                    outcomes.appendAssumeCapacity(.{ .p = 23.0 / 24.0, .v = self.apply_outcome(move_target, no_crit) });
+                    outcomes.appendAssumeCapacity(.{ .p = 23.0 / 24.0, .v = field.apply_outcome(move_target, no_crit) });
 
                     if (crit_p_dead == 0.0 or crit_p_dead == 1.0) {
-                        outcomes.appendAssumeCapacity(.{ .p = 1.0 / 24.0, .v = self.apply_outcome(move_target, crit) });
+                        outcomes.appendAssumeCapacity(.{ .p = 1.0 / 24.0, .v = field.apply_outcome(move_target, crit) });
                     } else {
-                        outcomes.appendAssumeCapacity(.{ .p = crit_p_dead / 24.0, .v = self.apply_outcome(move_target, crit.dead()) });
-                        outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = self.apply_outcome(move_target, crit) });
+                        outcomes.appendAssumeCapacity(.{ .p = crit_p_dead / 24.0, .v = field.apply_outcome(move_target, crit.dead()) });
+                        outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = field.apply_outcome(move_target, crit) });
                     }
                 }
             },
             .stat_modification => |stat_modification| {
                 const new_target = target.receive_stat_modification(stat_modification);
-                outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = self.apply_outcome(move_target, new_target) });
+                outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = field.apply_outcome(move_target, new_target) });
             },
         }
 
