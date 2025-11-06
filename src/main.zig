@@ -21,11 +21,13 @@ pub fn main() !void {
     defer assert(gpa.deinit() == .ok);
 
     const tackle: Move = .{ .pp = 35, .effect = .{ .power = 40 } };
-    // const scratch: poke.MoveEffect = .{ .power = 40 };
+    const scratch: Move = .{ .pp = 35, .effect = .{ .power = 40 } };
     const growl: Move = .{ .pp = 40, .effect = .{ .stat_modification = .{ .stat = .atk, .modifier = @enumFromInt(-1) } } };
+    const leer: Move = .{ .pp = 40, .effect = .{ .stat_modification = .{ .stat = .def, .modifier = @enumFromInt(-1) } } };
 
-    const bulbasaur = Pokemon.init(21, 11, 11, 11, 5, .{ tackle, null, null, null });
-    const charmander = Pokemon.init(20, 11, 10, 13, 5, .{ growl, null, null, null });
+    const bulbasaur = Pokemon.init(21, 11, 11, 11, 5, .{ tackle, growl, null, null });
+    const charmander = Pokemon.init(20, 11, 10, 13, 5, .{ scratch, leer, null, null });
+    // pretend charmander learns leer
 
     const pokes: [2]Pokemon = .{ bulbasaur, charmander };
 
@@ -52,7 +54,7 @@ pub fn main() !void {
 
     std.debug.print("{f}", .{battle.formatter(max_idx)});
 
-    const bulbasaur_wins = battle.p_win(0);
-    const charmander_wins = battle.p_win(1);
-    std.debug.print("{d}\tBulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ battle.fields.count(), bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
+    // const bulbasaur_wins = battle.p_win(0);
+    // const charmander_wins = battle.p_win(1);
+    // std.debug.print("{d}\tBulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ battle.fields.count(), bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
 }

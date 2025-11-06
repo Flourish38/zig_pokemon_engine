@@ -6,7 +6,23 @@ const Status = pokemon.Status;
 const MultiSlice = @import("multi_slice.zig").MultiSlice;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-const CacheSet = common.CacheSet;
+const CacheMap = common.CacheMap;
+
+/// the byte size of the index must fit in a usize.  This is a power of two
+/// length * the size of an Index(u32).  The index is 8 bytes (3 bits repr)
+/// and max_usize + 1 is not representable, so we need to subtract out 4 bits.
+const max_representable_index_len = @bitSizeOf(usize) - 4;
+const max_bit_index = @min(32, max_representable_index_len);
+const min_bit_index = 5;
+const max_capacity = (1 << max_bit_index) - 1;
+const index_capacities = blk: {
+    var caps: [max_bit_index + 1]u32 = undefined;
+    for (caps[0..max_bit_index], 0..) |*item, i| {
+        item.* = (1 << i) * 3 / 5;
+    }
+    caps[max_bit_index] = max_capacity;
+    break :blk caps;
+};
 
 pub const Battle = struct {
     const Entry = struct {
@@ -14,21 +30,23 @@ pub const Battle = struct {
         v: Field,
     };
     const D = MultiSlice(Entry);
-    const FieldIndex = CacheSet(Field, u32).Index;
+    const FieldIndex = enum(u32) { _ };
 
     const GameTreeNode = struct {
         parent: u32,
+        children: u32 = 0,
         field: FieldIndex,
         p: f64,
     };
 
     alloc: Allocator,
     game_tree: std.MultiArrayList(GameTreeNode),
-    fields: CacheSet(Field, u32),
+    fields: CacheMap(Field, FieldData, FieldIndex),
     unprocessed: std.ArrayList(u32),
 
     pub fn init(alloc: Allocator, pokes: *const [2]pokemon.Pokemon) !Battle {
-        const fields = CacheSet(Field, u32).empty;
+        var fields = CacheMap(Field, FieldData, FieldIndex).empty;
+        try fields.data.ensureUnusedCapacity(alloc, 30);
         const game_tree = std.MultiArrayList(GameTreeNode).empty;
         const unprocessed = std.ArrayList(u32).empty;
         var result = Battle{ .alloc = alloc, .fields = fields, .unprocessed = unprocessed, .game_tree = game_tree };
@@ -49,31 +67,42 @@ pub const Battle = struct {
     }
 
     pub fn resolve_turn(self: *Battle, i: u32, actions: [2]u2) !void {
+        const node = self.game_tree.get(i);
+        if (node.children != 0) { // children cannot be 0 because index 0 is always a root node
+            const field_data = self.fields.getValue(node.field);
+            try self.game_tree.ensureUnusedCapacity(self.alloc, field_data.len); // this is the least I can do lol
+            // already resolved, can just copy the game tree nodes with different parents!
+            // std.debug.print("already resolved\n", .{});
+            // return error.TODOAlreadyResolved;
+        }
+        const field = self.fields.get(node.field);
+        if (field.winner()) |_| return; // nothing to do, game's over.
+
         // undo in case of error
         const initial_count = self.fields.count();
         const initial_game_tree_len = self.game_tree.len;
         errdefer self.fields.undo(initial_count);
         errdefer self.undo(initial_game_tree_len);
 
-        const node = self.game_tree.get(i);
-        const field = self.fields.get(node.field);
         if (field.pokes[1].get_stat(.spe) == field.pokes[0].get_stat(.spe)) return error.SpeedTie;
         const goes_first: u1 = if (field.pokes[0].get_stat(.spe) > field.pokes[1].get_stat(.spe)) 0 else 1;
 
         var first_buf: D.Array(3) = undefined;
         const first_outcomes = try field.possible_outcomes(goes_first, actions[goes_first], first_buf.slice());
         for (first_outcomes.items(.v), first_outcomes.items(.p)) |outcome, outcome_p| {
-            const p = node.p * outcome_p;
             if (outcome.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
-                try self.add_node(i, p, outcome);
+                try self.add_node(i, outcome_p, outcome);
             } else {
                 var second_buf: D.Array(3) = undefined;
                 const second_outcomes = try outcome.possible_outcomes(1 - goes_first, actions[1 - goes_first], second_buf.slice());
                 for (second_outcomes.items(.v), second_outcomes.items(.p)) |result, result_p| {
-                    try self.add_node(i, p * result_p, result);
+                    try self.add_node(i, outcome_p * result_p, result);
                 }
             }
         }
+        const field_data = self.fields.getValuePtr(node.field);
+        self.game_tree.slice().items(.children)[i] = @intCast(initial_game_tree_len);
+        field_data.len = @intCast(self.game_tree.len - initial_game_tree_len);
     }
 
     fn undo(self: *Battle, target_game_tree_len: usize) void {
@@ -83,19 +112,6 @@ pub const Battle = struct {
                 _ = self.unprocessed.pop();
             }
         }
-    }
-
-    pub fn p_win(self: Battle, winner: u1) f64 {
-        var p: f64 = 0.0;
-        const slice = self.game_tree.slice();
-        for (slice.items(.field), 0..) |index, i| {
-            if (self.fields.get(index).winner()) |w| {
-                if (w == winner) {
-                    p += slice.items(.p)[i];
-                }
-            }
-        }
-        return p;
     }
 
     pub fn deinit(self: *Battle) void {
@@ -112,14 +128,14 @@ pub const Battle = struct {
             const node = f.fields.game_tree.get(f.i);
             const field = f.fields.fields.get(node.field);
             if (node.parent != f.i) {
-                const parent_node = f.fields.game_tree.get(node.parent);
-                try writer.print("{f}\n{d} -> {d}:\t{d}\n", .{ f.fields.formatter(node.parent), node.parent, f.i, node.p / parent_node.p });
+                // const parent_node = f.fields.game_tree.get(node.parent);
+                try writer.print("{f}\n{d} -> {d}:\t{d}\n", .{ f.fields.formatter(node.parent), node.parent, f.i, node.p });
             }
 
             for (field.pokes) |p| {
                 try writer.print("{}-{} / {}\t{f}\n", .{ p.min_remaining_hp, p.max_remaining_hp, p.base.max_hp, p.healthbar() });
             }
-            try writer.print("{d}:\t{d}\n", .{ f.i, node.p });
+            // try writer.print("{d}:\t{d}\n", .{ f.i, node.p });
         }
     };
 
@@ -135,6 +151,10 @@ pub const Battle = struct {
 //     special,
 //     status,
 // };
+
+const FieldData = struct {
+    len: u32 = 0,
+};
 
 pub const Field = struct {
     pokes: [2]Status,
@@ -165,14 +185,13 @@ pub const Field = struct {
         const target = field.pokes[move_target];
         switch (move) {
             .power => |power| {
-                var no_crit = try target.receive_attack(user.base.level, user.get_stat(.atk), power, .{ .crit = false }, .{ .stab = false, .type = 0 });
-                const no_crit_p_dead = no_crit.p_dead();
-                if (no_crit_p_dead == 1.0) {
+                const no_crit_p_dead, const no_crit = try target.receive_attack(user.base.level, user.get_stat(.atk), power, .{ .crit = false }, .{ .stab = false, .type = 0 });
+
+                if (no_crit_p_dead == 1.0) { // guaranteed death
                     outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = field.apply_outcome(move_target, no_crit) });
                     return outcomes.slice.asConst();
                 }
-                var crit = try target.receive_attack(user.base.level, user.get_stat_no_drops(.atk), power, .{ .crit = true }, .{ .stab = false, .type = 0 });
-                const crit_p_dead = crit.p_dead();
+                const crit_p_dead, const crit = try target.receive_attack(user.base.level, user.get_stat_no_drops(.atk), power, .{ .crit = true }, .{ .stab = false, .type = 0 });
                 if (no_crit_p_dead > 0.0) {
                     assert(crit_p_dead > 0.0);
                     const p_dead = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;

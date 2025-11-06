@@ -62,7 +62,7 @@ pub const Status = struct {
     denominator: u64 = 1,
     attack_history: move_effects.AttackHistory = move_effects.AttackHistory.empty,
 
-    pub fn receive_attack(self: Status, level: u8, a: f32, power: u16, base_ctx: move_effects.BaseDamageContext, attack_ctx: move_effects.AttackContext) !Status {
+    pub fn receive_attack(self: Status, level: u8, a: f32, power: u16, base_ctx: move_effects.BaseDamageContext, attack_ctx: move_effects.AttackContext) !struct { f64, Status } {
         const def = if (base_ctx.crit) self.get_stat_no_boosts(.def) else self.get_stat(.def);
         const base = base_ctx.formula(as_f32(level), as_f32(power), a, def);
         const new_max_remaining_hp = self.max_remaining_hp -| attack_ctx.min_damage(base).as(u16);
@@ -70,7 +70,7 @@ pub const Status = struct {
         // if pokemon is guaranteed to die,
         // the attack does not need to be stored
         if (new_max_remaining_hp == 0) {
-            return self.dead();
+            return .{ 1.0, self.dead() };
         }
 
         var new = self;
@@ -78,7 +78,8 @@ pub const Status = struct {
         new.denominator *= 16;
         new.max_remaining_hp = new_max_remaining_hp;
         new.min_remaining_hp -|= attack_ctx.max_damage(base).as(u16);
-        return new;
+        const p = new.p_dead();
+        return .{ p, new };
     }
 
     pub fn receive_stat_modification(self: Status, stat_modification: Stat.Modification) Status {
@@ -111,7 +112,7 @@ pub const Status = struct {
     }
 
     // if this is called twice on the same pokemon, the result will be @floor of what it was the first time.
-    pub fn p_dead(self: *Status) f64 {
+    fn p_dead(self: *Status) f64 {
         if (self.min_remaining_hp > 0) return 0.0;
         if (self.max_remaining_hp == 0) return 1.0;
         // P(dead) between 0 and 1, must be computed

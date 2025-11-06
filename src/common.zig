@@ -1,5 +1,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 
 pub fn eltype(t: type) type {
     return switch (@typeInfo(t)) {
@@ -13,11 +14,11 @@ pub fn as_f32(x: anytype) f32 {
     return @floatFromInt(x);
 }
 
-pub fn CacheSet(T: type, I: type) type {
+pub fn CacheMap(K: type, V: type, Index: type) type {
+    comptime assert(@typeInfo(Index) == .@"enum");
+    comptime assert(@typeInfo(V) == .@"struct");
     return struct {
-        data: std.ArrayHashMapUnmanaged(T, void, std.array_hash_map.AutoContext(T), false),
-
-        pub const Index = enum(I) { _ };
+        data: std.ArrayHashMapUnmanaged(K, V, std.array_hash_map.AutoContext(K), false),
 
         pub const empty: @This() = .{ .data = .empty };
 
@@ -25,13 +26,22 @@ pub fn CacheSet(T: type, I: type) type {
             self.data.deinit(alloc);
         }
 
-        pub fn add(self: *@This(), alloc: Allocator, item: T) !Index {
-            const result = try self.data.getOrPut(alloc, item);
+        pub fn add(self: *@This(), alloc: Allocator, key: K) !Index {
+            const result = try self.data.getOrPut(alloc, key);
+            if (!result.found_existing) result.value_ptr.* = .{};
             return @enumFromInt(result.index);
         }
 
-        pub fn get(self: @This(), index: Index) T {
-            return self.data.entries.slice().items(.key)[@intFromEnum(index)];
+        pub fn get(self: @This(), index: Index) K {
+            return self.data.entries.items(.key)[@intFromEnum(index)];
+        }
+
+        pub fn getValue(self: @This(), index: Index) V {
+            return self.data.entries.items(.value)[@intFromEnum(index)];
+        }
+
+        pub fn getValuePtr(self: @This(), index: Index) *V {
+            return &self.data.entries.items(.value)[@intFromEnum(index)];
         }
 
         pub fn count(self: @This()) usize {
