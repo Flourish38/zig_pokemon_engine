@@ -35,6 +35,7 @@ pub const Battle = struct {
     const GameTreeNode = struct {
         parent: u32,
         children: u32 = 0,
+        actions: [2]u2,
         field: FieldIndex,
         p: f64,
     };
@@ -50,23 +51,23 @@ pub const Battle = struct {
         const game_tree = std.MultiArrayList(GameTreeNode).empty;
         const unprocessed = std.ArrayList(u32).empty;
         var result = Battle{ .alloc = alloc, .fields = fields, .unprocessed = unprocessed, .game_tree = game_tree };
-        try result.add_node(0, 1.0, .{ .pokes = .{ pokes[0].instantiate(), pokes[1].instantiate() } });
+        try result.add_node(0, 1.0, .{ 0, 0 }, .{ .pokes = .{ pokes[0].instantiate(), pokes[1].instantiate() } });
         return result;
     }
 
-    fn add_node(self: *Battle, parent: u32, p: f64, field: Field) !void {
+    fn add_node(self: *Battle, parent: u32, p: f64, actions: [2]u2, field: Field) !void {
         const initial_count = self.fields.count();
         const index = try self.fields.add(self.alloc, field);
         errdefer self.fields.undo(initial_count);
         const i = self.game_tree.len;
-        try self.game_tree.append(self.alloc, .{ .parent = parent, .field = index, .p = p });
+        try self.game_tree.append(self.alloc, .{ .parent = parent, .field = index, .p = p, .actions = actions });
         errdefer self.game_tree.len -= 1;
         if (field.winner()) |_| {} else {
             try self.unprocessed.append(self.alloc, @intCast(i));
         }
     }
 
-    pub fn resolve_turn(self: *Battle, i: u32, actions: [2]u2) !void {
+    pub fn resolve_node(self: *Battle, i: u32) !void {
         const node = self.game_tree.get(i);
         if (node.children != 0) { // children cannot be 0 because index 0 is always a root node
             const field_data = self.fields.getValue(node.field);
@@ -84,6 +85,23 @@ pub const Battle = struct {
         errdefer self.fields.undo(initial_count);
         errdefer self.undo(initial_game_tree_len);
 
+        for (0..4) |a0| {
+            for (0..4) |a1| {
+                if (field.pokes[0].base.moves[a0] != null and field.pokes[0].pp[a0] > 0 and field.pokes[1].base.moves[a1] != null and field.pokes[1].pp[a1] > 0) {
+                    try self.resolve_turn(i, .{ @intCast(a0), @intCast(a1) });
+                }
+            }
+        }
+
+        const field_data = self.fields.getValuePtr(node.field);
+        self.game_tree.slice().items(.children)[i] = @intCast(initial_game_tree_len);
+        field_data.len = @intCast(self.game_tree.len - initial_game_tree_len);
+    }
+
+    fn resolve_turn(self: *Battle, i: u32, actions: [2]u2) !void {
+        const node = self.game_tree.get(i);
+        const field = self.fields.get(node.field);
+
         if (field.pokes[1].get_stat(.spe) == field.pokes[0].get_stat(.spe)) return error.SpeedTie;
         const goes_first: u1 = if (field.pokes[0].get_stat(.spe) > field.pokes[1].get_stat(.spe)) 0 else 1;
 
@@ -91,18 +109,15 @@ pub const Battle = struct {
         const first_outcomes = try field.possible_outcomes(goes_first, actions[goes_first], first_buf.slice());
         for (first_outcomes.items(.v), first_outcomes.items(.p)) |outcome, outcome_p| {
             if (outcome.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
-                try self.add_node(i, outcome_p, outcome);
+                try self.add_node(i, outcome_p, actions, outcome);
             } else {
                 var second_buf: D.Array(3) = undefined;
                 const second_outcomes = try outcome.possible_outcomes(1 - goes_first, actions[1 - goes_first], second_buf.slice());
                 for (second_outcomes.items(.v), second_outcomes.items(.p)) |result, result_p| {
-                    try self.add_node(i, outcome_p * result_p, result);
+                    try self.add_node(i, outcome_p * result_p, actions, result);
                 }
             }
         }
-        const field_data = self.fields.getValuePtr(node.field);
-        self.game_tree.slice().items(.children)[i] = @intCast(initial_game_tree_len);
-        field_data.len = @intCast(self.game_tree.len - initial_game_tree_len);
     }
 
     fn undo(self: *Battle, target_game_tree_len: usize) void {
