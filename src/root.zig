@@ -182,36 +182,75 @@ pub const Field = struct {
         const target = field.pokes[move_target];
         switch (move) {
             .power => |power| {
-                const no_crit_p_dead, const no_crit = try target.receive_attack(user.base.level, user.get_stat(.atk), power, .{ .crit = false }, .{ .stab = false, .type = 0 });
+                const no_crit_p_dead, const no_crit = try target.receive_attack(
+                    user.base.level,
+                    user.get_stat(.atk),
+                    power,
+                    .{ .crit = false },
+                    .{ .stab = false, .type = 0 },
+                );
 
                 if (no_crit_p_dead == 1.0) { // guaranteed death
-                    outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = field.apply_outcome(move_target, no_crit) });
+                    outcomes.appendAssumeCapacity(.{
+                        .p = 1.0,
+                        .v = field.apply_outcome(move_target, no_crit),
+                    });
                     return outcomes.slice.asConst();
                 }
-                const crit_p_dead, const crit = try target.receive_attack(user.base.level, user.get_stat_no_drops(.atk), power, .{ .crit = true }, .{ .stab = false, .type = 0 });
+                const crit_p_dead, const crit = try target.receive_attack(
+                    user.base.level,
+                    user.get_stat_no_drops(.atk),
+                    power,
+                    .{ .crit = true },
+                    .{ .stab = false, .type = 0 },
+                );
                 if (no_crit_p_dead > 0.0) {
                     assert(crit_p_dead > 0.0);
                     const p_dead = (crit_p_dead + 23.0 * no_crit_p_dead) / 24.0;
-                    outcomes.appendAssumeCapacity(.{ .p = p_dead, .v = field.apply_outcome(move_target, no_crit.dead()) });
+                    outcomes.appendAssumeCapacity(.{
+                        .p = p_dead,
+                        .v = field.apply_outcome(move_target, no_crit.dead()),
+                    });
 
                     if (crit_p_dead < 1.0) {
-                        outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = field.apply_outcome(move_target, crit) });
+                        outcomes.appendAssumeCapacity(.{
+                            .p = (1.0 - crit_p_dead) / 24.0,
+                            .v = field.apply_outcome(move_target, crit),
+                        });
                     }
-                    outcomes.appendAssumeCapacity(.{ .p = 1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0, .v = field.apply_outcome(move_target, no_crit) });
+                    outcomes.appendAssumeCapacity(.{
+                        .p = 1.0 - (1.0 + 23.0 * no_crit_p_dead) / 24.0,
+                        .v = field.apply_outcome(move_target, no_crit),
+                    });
                 } else {
-                    outcomes.appendAssumeCapacity(.{ .p = 23.0 / 24.0, .v = field.apply_outcome(move_target, no_crit) });
+                    outcomes.appendAssumeCapacity(.{
+                        .p = 23.0 / 24.0,
+                        .v = field.apply_outcome(move_target, no_crit),
+                    });
 
                     if (crit_p_dead == 0.0 or crit_p_dead == 1.0) {
-                        outcomes.appendAssumeCapacity(.{ .p = 1.0 / 24.0, .v = field.apply_outcome(move_target, crit) });
+                        outcomes.appendAssumeCapacity(.{
+                            .p = 1.0 / 24.0,
+                            .v = field.apply_outcome(move_target, crit),
+                        });
                     } else {
-                        outcomes.appendAssumeCapacity(.{ .p = crit_p_dead / 24.0, .v = field.apply_outcome(move_target, crit.dead()) });
-                        outcomes.appendAssumeCapacity(.{ .p = (1.0 - crit_p_dead) / 24.0, .v = field.apply_outcome(move_target, crit) });
+                        outcomes.appendAssumeCapacity(.{
+                            .p = crit_p_dead / 24.0,
+                            .v = field.apply_outcome(move_target, crit.dead()),
+                        });
+                        outcomes.appendAssumeCapacity(.{
+                            .p = (1.0 - crit_p_dead) / 24.0,
+                            .v = field.apply_outcome(move_target, crit),
+                        });
                     }
                 }
             },
             .stat_modification => |stat_modification| {
                 const new_target = target.receive_stat_modification(stat_modification);
-                outcomes.appendAssumeCapacity(.{ .p = 1.0, .v = field.apply_outcome(move_target, new_target) });
+                outcomes.appendAssumeCapacity(.{
+                    .p = 1.0,
+                    .v = field.apply_outcome(move_target, new_target),
+                });
             },
         }
 
@@ -236,6 +275,12 @@ pub const Field = struct {
             return 1;
         } else {
             return null;
+        }
+    }
+
+    pub fn format(field: @This(), writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        for (field.pokes) |p| {
+            try writer.print("{}-{} / {}\t{f}\n", .{ p.min_remaining_hp, p.max_remaining_hp, p.base.max_hp, p.healthbar() });
         }
     }
 };

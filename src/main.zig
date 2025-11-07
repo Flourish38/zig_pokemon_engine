@@ -22,8 +22,8 @@ pub fn main() !void {
 
     const tackle: Move = .{ .pp = 35, .effect = .{ .power = 40 } };
     const scratch: Move = .{ .pp = 35, .effect = .{ .power = 40 } };
-    const growl: Move = .{ .pp = 6, .effect = .{ .stat_modification = .{ .stat = .atk, .modifier = @enumFromInt(-1) } } };
-    const leer: Move = .{ .pp = 6, .effect = .{ .stat_modification = .{ .stat = .def, .modifier = @enumFromInt(-1) } } };
+    const growl: Move = .{ .pp = 40, .effect = .{ .stat_modification = .{ .stat = .atk, .modifier = @enumFromInt(-1) } } };
+    const leer: Move = .{ .pp = 40, .effect = .{ .stat_modification = .{ .stat = .def, .modifier = @enumFromInt(-1) } } };
 
     const bulbasaur = Pokemon.init(21, 11, 11, 11, 5, .{ tackle, growl, null, null });
     const charmander = Pokemon.init(20, 11, 10, 13, 5, .{ scratch, leer, null, null });
@@ -53,15 +53,10 @@ pub fn main() !void {
     //     }
     // }
 
-    // std.debug.print("{f}", .{battle.formatter(max_idx)});
+    std.debug.print("{f}", .{battle.fields.get(@enumFromInt(5))});
 
     // const bulbasaur_wins = battle.p_win(0);
     // const charmander_wins = battle.p_win(1);
     // std.debug.print("{d}\tBulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ battle.fields.count(), bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
     std.debug.print("{d}\t{d}\n", .{ battle.fields.count(), battle.game_tree.len });
-    var total_len: u64 = 0;
-    for (battle.fields.data.entries.items(.value)) |fd| {
-        total_len += fd.len;
-    }
-    std.debug.print("{d}\n", .{total_len});
 }
