@@ -170,4 +170,13 @@ pub const stats = struct {
         }
         return if (should_wrap) 1 else remaining;
     }
+
+    pub fn pdf_to_cdf(dist: anytype) bool {
+        var acc: eltype(@TypeOf(dist)) = 0;
+        for (dist) |*p| {
+            acc += p.*;
+            p.* = acc;
+        }
+        return acc >= 1.0 - std.math.floatEpsAt(f64, 1.0);
+    }
 };

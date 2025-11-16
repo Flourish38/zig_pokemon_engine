@@ -39,16 +39,12 @@ pub const Battle = struct {
     };
 
     alloc: Allocator,
-    game_tree: std.MultiArrayList(GameTreeNode),
-    fields: CacheMap(Field, FieldData, FieldIndex),
+    game_tree: std.MultiArrayList(GameTreeNode).Slice = .empty,
+    fields: CacheMap(Field, FieldData, FieldIndex) = .empty,
     // unprocessed: std.ArrayList(u32),
 
     pub fn init(alloc: Allocator, pokes: *const [2]pokemon.Pokemon) !Battle {
-        var fields = CacheMap(Field, FieldData, FieldIndex).empty;
-        try fields.data.ensureUnusedCapacity(alloc, 30);
-        const game_tree = std.MultiArrayList(GameTreeNode).empty;
-        // const unprocessed = std.ArrayList(u32).empty;
-        var result = Battle{ .alloc = alloc, .fields = fields, .game_tree = game_tree };
+        var result: Battle = .{ .alloc = alloc };
         try result.add_node(1.0, .{ 0, 0 }, .{ .pokes = .{ pokes[0].instantiate(), pokes[1].instantiate() } });
         return result;
     }
@@ -58,7 +54,14 @@ pub const Battle = struct {
         const index = try self.fields.add(self.alloc, field);
         errdefer self.fields.undo(initial_count);
         // const i = self.game_tree.len;
-        try self.game_tree.append(self.alloc, .{ .field = index, .p = p, .actions = actions });
+        var mal = self.game_tree.toMultiArrayList();
+        const old_bytes = mal.bytes;
+        try mal.append(self.alloc, .{ .field = index, .p = p, .actions = actions });
+        if (self.game_tree.capacity == 0 or mal.bytes != old_bytes) {
+            self.game_tree = mal.slice();
+        } else {
+            self.game_tree.len += 1;
+        }
         // errdefer self.game_tree.len -= 1;
         // if (field.winner()) |_| {} else {
         //     try self.unprocessed.append(self.alloc, @intCast(i));
@@ -80,10 +83,10 @@ pub const Battle = struct {
         errdefer self.game_tree.len = initial_game_tree_len;
 
         for (0..4) |a0| {
+            if (field.pokes[0].base.moves[a0] == null or field.pokes[0].pp[a0] == 0) continue;
             for (0..4) |a1| {
-                if (field.pokes[0].base.moves[a0] != null and field.pokes[0].pp[a0] > 0 and field.pokes[1].base.moves[a1] != null and field.pokes[1].pp[a1] > 0) {
-                    try self.resolve_turn(field, .{ @intCast(a0), @intCast(a1) });
-                }
+                if (field.pokes[1].base.moves[a1] == null or field.pokes[1].pp[a1] == 0) continue;
+                try self.resolve_turn(field, .{ @intCast(a0), @intCast(a1) });
             }
         }
 
@@ -93,22 +96,77 @@ pub const Battle = struct {
     }
 
     fn resolve_turn(self: *Battle, field: Field, actions: [2]u2) !void {
+        const initial_game_tree_len = self.game_tree.len;
         if (field.pokes[1].get_stat(.spe) == field.pokes[0].get_stat(.spe)) return error.SpeedTie;
         const goes_first: u1 = if (field.pokes[0].get_stat(.spe) > field.pokes[1].get_stat(.spe)) 0 else 1;
 
         var first_buf: D.Array(3) = undefined;
-        const first_outcomes = try field.possible_outcomes(goes_first, actions[goes_first], first_buf.slice());
+        const first_outcomes = try field.possible_outcomes(
+            goes_first,
+            actions[goes_first],
+            first_buf.slice(),
+        );
         for (first_outcomes.items(.v), first_outcomes.items(.p)) |outcome, outcome_p| {
             if (outcome.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
                 try self.add_node(outcome_p, actions, outcome);
             } else {
                 var second_buf: D.Array(3) = undefined;
-                const second_outcomes = try outcome.possible_outcomes(1 - goes_first, actions[1 - goes_first], second_buf.slice());
+                const second_outcomes = try outcome.possible_outcomes(
+                    1 - goes_first,
+                    actions[1 - goes_first],
+                    second_buf.slice(),
+                );
                 for (second_outcomes.items(.v), second_outcomes.items(.p)) |result, result_p| {
                     try self.add_node(outcome_p * result_p, actions, result);
                 }
             }
         }
+        assert(initial_game_tree_len != self.game_tree.len);
+        assert(common.stats.pdf_to_cdf(
+            self.game_tree.items(.p)[initial_game_tree_len..self.game_tree.len],
+        ));
+    }
+
+    fn sample(self: *const Battle, rng: std.Random, i: FieldIndex) !FieldIndex {
+        const field_data = self.fields.getValue(i);
+        if (field_data.children == 0) return error.NotResolved;
+        const field = self.fields.get(i);
+        if (field_data.len == 0) {
+            assert(field.winner() != null);
+            return error.TerminalState;
+        }
+        const a0 = rng.intRangeLessThan(u8, 0, field.num_actions(0));
+        const a1 = rng.intRangeLessThan(u8, 0, field.num_actions(1));
+        const p = rng.float(f64);
+        var lo = field_data.children;
+        var hi = lo + field_data.len - 1; // inclusive range
+        while (hi - lo != 0) {
+            const mid = (hi - lo) / 2 + lo;
+            const actions = self.game_tree.items(.actions)[mid];
+            if (actions[0] < a0) {
+                lo = mid + 1;
+                continue;
+            }
+            if (actions[0] > a0) {
+                hi = mid - 1;
+                continue;
+            }
+            if (actions[1] < a1) {
+                lo = mid + 1;
+                continue;
+            }
+            if (actions[1] > a1) {
+                hi = mid - 1;
+                continue;
+            }
+            // cdf allows for seamless sampling within binary search
+            if (self.game_tree.items(.p)[mid] < p) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return self.game_tree.items(.field)[lo];
     }
 
     pub fn deinit(self: *Battle) void {
@@ -117,26 +175,23 @@ pub const Battle = struct {
     }
 
     const Formatter = struct {
-        fields: *const Battle,
-        i: u32,
+        battle: *const Battle,
+        rng: std.Random,
+        i: FieldIndex,
 
         pub fn format(f: Formatter, writer: *std.Io.Writer) !void {
-            const node = f.fields.game_tree.get(f.i);
-            const field = f.fields.fields.get(node.field);
-            if (node.parent != f.i) {
-                // const parent_node = f.fields.game_tree.get(node.parent);
-                try writer.print("{f}\n{d} -> {d}:\t{d}\n", .{ f.fields.formatter(node.parent), node.parent, f.i, node.p });
-            }
-
-            for (field.pokes) |p| {
-                try writer.print("{}-{} / {}\t{f}\n", .{ p.min_remaining_hp, p.max_remaining_hp, p.base.max_hp, p.healthbar() });
-            }
-            // try writer.print("{d}:\t{d}\n", .{ f.i, node.p });
+            const field = f.battle.fields.get(f.i);
+            try writer.print("{d}\n{f}", .{ @intFromEnum(f.i), field });
+            const next = f.battle.sample(f.rng, f.i) catch |e| switch (e) {
+                error.TerminalState => return,
+                error.NotResolved => return error.WriteFailed,
+            };
+            try writer.print("\n{f}", .{f.battle.from(f.rng, next)});
         }
     };
 
-    pub fn formatter(self: *const Battle, i: u32) Formatter {
-        return .{ .fields = self, .i = i };
+    pub fn from(self: *const Battle, rng: std.Random, i: FieldIndex) Formatter {
+        return .{ .battle = self, .rng = rng, .i = i };
     }
 };
 
@@ -161,9 +216,8 @@ pub const Field = struct {
         result.pokes[target] = new;
         return result;
     }
-
     pub fn num_actions(self: Field, actor: u1) u8 {
-        var total = 0;
+        var total: u8 = 0;
         for (self.pokes[actor].base.moves, self.pokes[actor].pp) |m, pp| {
             if (m != null and pp > 0) total += 1;
         }
@@ -280,7 +334,7 @@ pub const Field = struct {
 
     pub fn format(field: @This(), writer: *std.Io.Writer) std.Io.Writer.Error!void {
         for (field.pokes) |p| {
-            try writer.print("{}-{} / {}\t{f}\n", .{ p.min_remaining_hp, p.max_remaining_hp, p.base.max_hp, p.healthbar() });
+            try writer.print("{}-{} / {}\t{f}\t{any}\n", .{ p.min_remaining_hp, p.max_remaining_hp, p.base.max_hp, p.healthbar(), p.pp });
         }
     }
 };

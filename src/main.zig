@@ -53,7 +53,7 @@ pub fn main() !void {
     //     }
     // }
 
-    std.debug.print("{f}", .{battle.fields.get(@enumFromInt(5))});
+    std.debug.print("{f}", .{battle.from(prng.random(), @enumFromInt(0))});
 
     // const bulbasaur_wins = battle.p_win(0);
     // const charmander_wins = battle.p_win(1);
