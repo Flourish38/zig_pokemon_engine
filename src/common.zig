@@ -177,6 +177,10 @@ pub const stats = struct {
             acc += p.*;
             p.* = acc;
         }
-        return acc >= 1.0 - std.math.floatEpsAt(f64, 1.0);
+        if (acc >= 1.0 - std.math.floatEpsAt(eltype(@TypeOf(dist)), 1.0)) {
+            dist[dist.len - 1] = 1.0;
+            return true;
+        }
+        return false;
     }
 };

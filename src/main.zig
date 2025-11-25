@@ -4,8 +4,8 @@ const Pokemon = poke.pokemon.Pokemon;
 const Move = poke.move_effects.Move;
 const assert = std.debug.assert;
 
-var prng = std.Random.DefaultPrng.init(0);
-var rng = prng.random();
+var prng = std.Random.DefaultPrng.init(12);
+const rng = prng.random();
 
 pub fn print_slice(slice: []u32) void {
     std.debug.print(".{{", .{});
@@ -53,10 +53,14 @@ pub fn main() !void {
     //     }
     // }
 
-    std.debug.print("{f}", .{battle.from(prng.random(), @enumFromInt(0))});
+    std.debug.print("{f}", .{battle.from(rng, @enumFromInt(0))});
 
     // const bulbasaur_wins = battle.p_win(0);
     // const charmander_wins = battle.p_win(1);
     // std.debug.print("{d}\tBulbasaur: {d}\t Charmander: {d}\t\tTotal: {d}\n", .{ battle.fields.count(), bulbasaur_wins, charmander_wins, bulbasaur_wins + charmander_wins });
-    std.debug.print("{d}\t{d}\n", .{ battle.fields.count(), battle.game_tree.len });
+    std.debug.print("Bulbasaur: {d}%\n{d}\t{d}\n", .{
+        @as(f64, @floatFromInt(try battle.p_win(rng, 0, @enumFromInt(0), 1000000))) / 10000.0,
+        battle.fields.count(),
+        battle.game_tree.len,
+    });
 }
