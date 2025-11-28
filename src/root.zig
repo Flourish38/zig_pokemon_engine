@@ -33,7 +33,6 @@ pub const Battle = struct {
     const FieldIndex = enum(u32) { _ };
 
     const GameTreeNode = struct {
-        parent: FieldIndex,
         actions: [2]u2,
         field: FieldIndex,
         p: f64,
@@ -50,19 +49,18 @@ pub const Battle = struct {
             1.0,
             .{ 0, 0 },
             .{ .pokes = .{ pokes[0].instantiate(), pokes[1].instantiate() } },
-            @enumFromInt(std.math.maxInt(@typeInfo(FieldIndex).@"enum".tag_type)),
         );
         return result;
     }
 
-    fn add_node(self: *Battle, p: f64, actions: [2]u2, field: Field, parent: FieldIndex) !void {
+    fn add_node(self: *Battle, p: f64, actions: [2]u2, field: Field) !void {
         const initial_count = self.fields.count();
         const index = try self.fields.add(self.alloc, field);
         errdefer self.fields.undo(initial_count);
         // const i = self.game_tree.len;
         var mal = self.game_tree.toMultiArrayList();
         const old_bytes = mal.bytes;
-        try mal.append(self.alloc, .{ .parent = parent, .field = index, .p = p, .actions = actions });
+        try mal.append(self.alloc, .{ .field = index, .p = p, .actions = actions });
         if (self.game_tree.capacity == 0 or mal.bytes != old_bytes) {
             self.game_tree = mal.slice();
         } else {
@@ -96,7 +94,7 @@ pub const Battle = struct {
             if (field.pokes[0].base.moves[a0] == null or field.pokes[0].pp[a0] == 0) continue;
             for (0..4) |a1| {
                 if (field.pokes[1].base.moves[a1] == null or field.pokes[1].pp[a1] == 0) continue;
-                try self.resolve_turn(field, .{ @intCast(a0), @intCast(a1) }, i);
+                try self.resolve_turn(field, .{ @intCast(a0), @intCast(a1) });
             }
         }
 
@@ -105,7 +103,7 @@ pub const Battle = struct {
         field_data_mut.len = @intCast(self.game_tree.len - initial_game_tree_len);
     }
 
-    fn resolve_turn(self: *Battle, field: Field, actions: [2]u2, fi: FieldIndex) !void {
+    fn resolve_turn(self: *Battle, field: Field, actions: [2]u2) !void {
         const initial_game_tree_len = self.game_tree.len;
         if (field.pokes[1].get_stat(.spe) == field.pokes[0].get_stat(.spe)) return error.SpeedTie;
         const goes_first: u1 = if (field.pokes[0].get_stat(.spe) > field.pokes[1].get_stat(.spe)) 0 else 1;
@@ -118,7 +116,7 @@ pub const Battle = struct {
         );
         for (first_outcomes.items(.v), first_outcomes.items(.p)) |outcome, outcome_p| {
             if (outcome.winner()) |_| { // if the game is over, the other pokemon doesn't need to take its turn and it doesn't need to go in the queue
-                try self.add_node(outcome_p, actions, outcome, fi);
+                try self.add_node(outcome_p, actions, outcome);
             } else {
                 var second_buf: D.Array(3) = undefined;
                 const second_outcomes = try outcome.possible_outcomes(
@@ -127,7 +125,7 @@ pub const Battle = struct {
                     second_buf.slice(),
                 );
                 for (second_outcomes.items(.v), second_outcomes.items(.p)) |result, result_p| {
-                    try self.add_node(outcome_p * result_p, actions, result, fi);
+                    try self.add_node(outcome_p * result_p, actions, result);
                 }
             }
         }
@@ -208,12 +206,13 @@ pub const Battle = struct {
     }
 
     pub fn p_action(self: *const Battle, i: u32) f64 {
-        const node = self.game_tree.get(i);
-        const prev_node = self.game_tree.get(i - 1);
-        return if (prev_node.parent == node.parent and prev_node.actions[0] == node.actions[0] and prev_node.actions[1] == node.actions[1])
-            node.p - prev_node.p
+        const ps: []f64 = self.game_tree.items(.p);
+        const node = ps[i];
+        const prev_node = ps[i - 1];
+        return if (prev_node < 1.0)
+            node - prev_node
         else
-            node.p;
+            node;
     }
 
     fn sample_until_winner(self: *const Battle, rng: std.Random, i: FieldIndex) !u1 {
